@@ -1,309 +1,323 @@
 // NOVA SALVAGE — entities.js
-// Factories and per-frame behaviour for everything that moves: the player
-// skiff, the five enemy types plus the Bulwark boss, nova cores, bullets,
-// mines, particles and floating score text. Drawing lives in render.js;
-// this file only owns data and movement.
+// The things that fly: hostile ships and their AI, bolts, nova cores,
+// mines, explosion particles and debris. Factories make plain objects;
+// the update functions move them. Everything streams from far ahead (-z)
+// toward the player at z=0: the starfield's scroll plus each ship's own
+// drive. All randomness comes from the game's seeded RNG.
 
-import { CONFIG, ENEMY_STATS, VIEW, clamp, dist2 } from './config.js';
+import { CONFIG, ENEMY_STATS, clamp, hexToRgb } from './config.js';
 
-export function createPlayer() {
-  return {
-    kind: 'player',
-    x: VIEW.width / 2,
-    y: VIEW.height / 2 + 120,
-    vx: 0,
-    vy: 0,
-    angle: -Math.PI / 2,
-    radius: CONFIG.playerRadius,
-    lives: CONFIG.maxLives,
-    invulnerable: 0,
-    fireTimer: 0,
-    thrust: 0,
-  };
-}
-
-export function createEnemy(type, x, y, wave, rng = Math.random) {
+export function createEnemy(type, x, y, z, wave, rng) {
   const stats = ENEMY_STATS[type];
+  const speedScale = 1 + (wave - 1) * 0.04;
   return {
     kind: 'enemy',
     type,
-    x,
-    y,
-    vx: 0,
-    vy: 0,
-    hp: stats.hp,
-    maxHp: stats.hp,
+    x, y, z,
+    vx: 0, vy: 0, vz: 0,
+    hp: type === 'bulwark' ? stats.hp + Math.max(0, wave - 5) * 12 : stats.hp,
+    maxHp: type === 'bulwark' ? stats.hp + Math.max(0, wave - 5) * 12 : stats.hp,
     radius: stats.radius,
-    speed: stats.speed * (1 + (wave - 1) * 0.06),
+    speed: stats.speed * speedScale,
     score: stats.score,
-    color: stats.color,
+    accent: stats.accent,
+    deathName: stats.deathName,
+    verb: stats.verb,
     name: stats.name,
-    // Per-type behaviour state.
     t: rng() * Math.PI * 2,
-    state: 'stalk',
-    stateTimer: 0.8 + rng() * 0.8,
-    lockX: 0,
-    lockY: 0,
-    grazeTimer: 0,
-    fireTimer: 1.5 + rng() * 1.5,
-    mineTimer: 2 + rng() * 2,
-    angle: 0,
+    seed: rng() * 100,
+    state: type === 'dart' ? 'stalk' : type === 'bulwark' ? 'enter' : 'chase',
+    stateTimer: type === 'dart' ? 0.9 + rng() * 0.5 : 0,
+    lockX: 0, lockY: 0,
+    fireTimer: 1.6 + rng() * 2.0,
+    burstTimer: 2.2,
+    mineTimer: 1.4 + rng() * 1.2,
+    roll: 0,
     flash: 0,
+    grazed: false,
+    dead: false,
   };
 }
 
-export function createCore(x, y, value = CONFIG.coreValue) {
+export function createBolt(x, y, z, vx, vy, vz, friendly, source) {
   return {
-    kind: 'core',
-    x,
-    y,
-    vx: 0,
-    vy: 0,
-    radius: 11,
-    value,
-    t: Math.random() * Math.PI * 2,
-    life: 14,
+    kind: 'bolt', friendly, x, y, z, vx, vy, vz, radius: 0.55, life: 6, grazed: false, dead: false,
+    sourceDeath: source ? source.deathName : 'A DRIFTER',
+    sourceVerb: source ? source.verb : 'SHOT DOWN',
   };
 }
 
-export function createBullet(x, y, angle, friendly) {
-  const speed = friendly ? CONFIG.bulletSpeed : 260;
+export function createCore(x, y, z, rng) {
   return {
-    kind: 'bullet',
-    x,
-    y,
-    vx: Math.cos(angle) * speed,
-    vy: Math.sin(angle) * speed,
-    radius: CONFIG.bulletRadius,
-    friendly,
-    life: friendly ? CONFIG.bulletLife : 3.2,
-    angle,
+    kind: 'core', x, y, z, vx: 0, vy: 0, vz: 0,
+    radius: 1.15, value: CONFIG.coreValue, t: rng() * Math.PI * 2, dead: false,
   };
 }
 
-export function createMine(x, y) {
-  return {
-    kind: 'mine',
-    x,
-    y,
-    radius: 12,
-    t: 0,
-    life: 9,
-    armed: 0.6,
-  };
+export function createMine(x, y, z, wave, rng) {
+  const mine = createEnemy('mine', x, y, z, wave, rng);
+  mine.state = 'drift';
+  return mine;
 }
 
-export function createParticle(x, y, color, count, speed = 220, life = 0.6) {
-  const out = [];
-  for (let i = 0; i < count; i += 1) {
-    const angle = Math.random() * Math.PI * 2;
-    const v = speed * (0.3 + Math.random() * 0.7);
-    out.push({
-      kind: 'particle',
-      x,
-      y,
-      vx: Math.cos(angle) * v,
-      vy: Math.sin(angle) * v,
-      radius: 1.5 + Math.random() * 3,
-      color,
-      life: life * (0.5 + Math.random() * 0.5),
-      maxLife: life,
-    });
-  }
-  return out;
+// Aim from a shooter at the player's current position: bolts lead nothing,
+// they are dodged by moving after they are fired.
+function aimAtPlayer(game, x, y, z, speed) {
+  const p = game.player;
+  const dx = p.x - x;
+  const dy = p.y - y;
+  const dz = 0 - z;
+  const len = Math.hypot(dx, dy, dz) || 1;
+  return [(dx / len) * speed, (dy / len) * speed, (dz / len) * speed];
 }
 
-export function createFloatText(x, y, text, color, size = 20) {
-  return { kind: 'text', x, y, text, color, size, life: 1.1, maxLife: 1.1 };
+export function fireBoltAtPlayer(game, enemy, speed = 40) {
+  const [vx, vy, vz] = aimAtPlayer(game, enemy.x, enemy.y, enemy.z, speed);
+  game.bolts.push(createBolt(enemy.x, enemy.y, enemy.z + 2, vx, vy, vz, false, { deathName: enemy.deathName, verb: 'SHOT DOWN' }));
+  game.sound.shoot();
 }
 
-// --- player ---------------------------------------------------------------
-
-export function updatePlayer(player, input, dt) {
-  const move = input.moveVector();
-  player.thrust = move.x !== 0 || move.y !== 0 ? 1 : 0;
-  const accel = 2400;
-  player.vx += move.x * accel * dt;
-  player.vy += move.y * accel * dt;
-  // Drag keeps the skiff from sliding forever.
-  player.vx *= Math.pow(0.12, dt);
-  player.vy *= Math.pow(0.12, dt);
-  const speed = Math.hypot(player.vx, player.vy);
-  if (speed > CONFIG.playerSpeed) {
-    player.vx = (player.vx / speed) * CONFIG.playerSpeed;
-    player.vy = (player.vy / speed) * CONFIG.playerSpeed;
-  }
-  player.x = clamp(player.x + player.vx * dt, player.radius, VIEW.width - player.radius);
-  player.y = clamp(player.y + player.vy * dt, player.radius, VIEW.height - player.radius);
-  player.angle = Math.atan2(input.mouse.y - player.y, input.mouse.x - player.x);
-  if (player.invulnerable > 0) player.invulnerable -= dt;
-  if (player.fireTimer > 0) player.fireTimer -= dt;
+function steerToward(e, tx, ty, strength, dt) {
+  e.vx += clamp(tx - e.x, -1, 1) * strength * dt;
+  e.vy += clamp(ty - e.y, -1, 1) * strength * dt;
+  e.vx *= 0.92;
+  e.vy *= 0.92;
 }
 
-// --- enemies --------------------------------------------------------------
+// Move one hostile. `game` gives the player, the scroll and the bolt/core
+// arrays. Kills and collisions are the caller's job (main.js).
+export function updateEnemy(e, dt, game) {
+  const scroll = CONFIG.scrollSpeed;
+  const p = game.player;
+  e.t += dt;
+  if (e.flash > 0) e.flash -= dt * 6;
 
-// `world` is the live game state the behaviours read: player position,
-// enemy bullets and mines to spawn into, and the clock.
-export function updateEnemy(enemy, dt, world) {
-  const player = world.player;
-  const dx = player.x - enemy.x;
-  const dy = player.y - enemy.y;
-  const d = Math.hypot(dx, dy) || 1;
-  enemy.t += dt;
-  if (enemy.flash > 0) enemy.flash -= dt;
-  if (enemy.grazeTimer > 0) enemy.grazeTimer -= dt;
-
-  switch (enemy.type) {
-    case 'drifter':
-    case 'mini':
-    case 'splitter': {
-      // Slow, honest chase: accelerate toward the skiff.
-      enemy.vx += (dx / d) * enemy.speed * 2.2 * dt;
-      enemy.vy += (dy / d) * enemy.speed * 2.2 * dt;
-      const s = Math.hypot(enemy.vx, enemy.vy);
-      if (s > enemy.speed) {
-        enemy.vx = (enemy.vx / s) * enemy.speed;
-        enemy.vy = (enemy.vy / s) * enemy.speed;
+  switch (e.type) {
+    case 'drifter': {
+      steerToward(e, p.x, p.y, 26, dt);
+      e.z += (scroll + e.speed) * dt;
+      e.roll = Math.sin(e.t * 1.7 + e.seed) * 0.35;
+      e.fireTimer -= dt;
+      if (e.fireTimer <= 0 && e.z > -130 && e.z < -18) {
+        e.fireTimer = 2.4 + game.rng() * 1.6;
+        fireBoltAtPlayer(game, e, 42);
       }
-      enemy.angle = Math.atan2(enemy.vy, enemy.vx);
       break;
     }
     case 'dart': {
-      enemy.stateTimer -= dt;
-      if (enemy.state === 'stalk') {
-        enemy.vx += (dx / d) * 90 * dt;
-        enemy.vy += (dy / d) * 90 * dt;
-        enemy.angle = Math.atan2(dy, dx);
-        if (enemy.stateTimer <= 0) {
-          enemy.state = 'telegraph';
-          enemy.stateTimer = 0.38;
+      if (e.state === 'stalk') {
+        steerToward(e, p.x, p.y, 20, dt);
+        e.z += (scroll + e.speed * 0.45) * dt;
+        e.stateTimer -= dt;
+        if (e.stateTimer <= 0 && e.z > -120) {
+          e.state = 'lunge';
+          e.lockX = p.x;
+          e.lockY = p.y;
+          const dx = e.lockX - e.x;
+          const dy = e.lockY - e.y;
+          const len = Math.hypot(dx, dy) || 1;
+          e.vx = (dx / len) * 26;
+          e.vy = (dy / len) * 26;
         }
-      } else if (enemy.state === 'telegraph') {
-        // Locked on, flashing, about to lunge: dodge NOW.
-        enemy.vx *= 0.9;
-        enemy.vy *= 0.9;
-        enemy.lockX = dx / d;
-        enemy.lockY = dy / d;
-        enemy.angle = Math.atan2(enemy.lockY, enemy.lockX);
-        if (enemy.stateTimer <= 0) {
-          enemy.state = 'lunge';
-          enemy.stateTimer = 0.55;
-          enemy.vx = enemy.lockX * 620;
-          enemy.vy = enemy.lockY * 620;
-        }
-      } else if (enemy.state === 'lunge') {
-        if (enemy.stateTimer <= 0) {
-          enemy.state = 'stalk';
-          enemy.stateTimer = 1.1 + Math.random() * 0.7;
-        }
+      } else {
+        e.z += (scroll + e.speed * 2.6) * dt;
       }
+      e.roll = Math.atan2(e.vy, e.vx) * 0.2;
       break;
     }
     case 'weaver': {
-      // Sine weave across the approach line: readable, dodgeable.
-      const nx = -dy / d;
-      const ny = dx / d;
-      const sway = Math.sin(enemy.t * 3.2) * 150;
-      enemy.vx += ((dx / d) * enemy.speed + nx * sway - enemy.vx) * 3 * dt;
-      enemy.vy += ((dy / d) * enemy.speed + ny * sway - enemy.vy) * 3 * dt;
-      enemy.angle = Math.atan2(enemy.vy, enemy.vx);
+      e.z += (scroll + e.speed) * dt;
+      e.x += Math.sin(e.t * 2.3 + e.seed) * 13 * dt;
+      e.y += Math.cos(e.t * 1.9 + e.seed) * 6 * dt;
+      e.roll = Math.cos(e.t * 2.3 + e.seed) * 0.7;
+      break;
+    }
+    case 'splitter': {
+      steerToward(e, p.x, p.y, 10, dt);
+      e.z += (scroll + e.speed) * dt;
+      e.roll = Math.sin(e.t * 0.9 + e.seed) * 0.2;
+      break;
+    }
+    case 'mini': {
+      steerToward(e, p.x, p.y, 44, dt);
+      e.z += (scroll + e.speed) * dt;
+      e.roll = Math.sin(e.t * 6 + e.seed) * 0.4;
       break;
     }
     case 'minelayer': {
-      // Keeps its distance and seeds the arena with mines.
-      const away = d < 260 ? -1 : 0.4;
-      enemy.vx += (dx / d) * enemy.speed * away * dt * 2;
-      enemy.vy += (dy / d) * enemy.speed * away * dt * 2;
-      const s = Math.hypot(enemy.vx, enemy.vy);
-      if (s > enemy.speed) {
-        enemy.vx = (enemy.vx / s) * enemy.speed;
-        enemy.vy = (enemy.vy / s) * enemy.speed;
+      // It keeps its distance and seeds the lane with mines.
+      const holdZ = -64;
+      const approach = e.z < holdZ - 4 ? scroll + e.speed : scroll * 0.22;
+      e.z += approach * dt;
+      e.x += Math.sin(e.t * 0.7 + e.seed) * 7 * dt;
+      e.y += Math.cos(e.t * 0.53 + e.seed) * 3.5 * dt;
+      e.x = clamp(e.x, -CONFIG.fieldX - 4, CONFIG.fieldX + 4);
+      e.y = clamp(e.y, -CONFIG.fieldY - 3, CONFIG.fieldY + 3);
+      e.mineTimer -= dt;
+      if (e.mineTimer <= 0 && e.z > -110) {
+        e.mineTimer = 2.8;
+        game.enemies.push(createMine(e.x, e.y - 0.6, e.z + 1.5, game.director.wave, game.rng));
       }
-      enemy.mineTimer -= dt;
-      if (enemy.mineTimer <= 0) {
-        enemy.mineTimer = 2.6 + Math.random() * 1.2;
-        world.mines.push(createMine(enemy.x, enemy.y));
-      }
-      enemy.angle = Math.atan2(enemy.vy, enemy.vx);
+      break;
+    }
+    case 'mine': {
+      e.z += (scroll * 0.8 + e.speed) * dt;
+      e.roll = e.t * 1.4;
       break;
     }
     case 'bulwark': {
-      enemy.vx += (dx / d) * enemy.speed * 1.6 * dt;
-      enemy.vy += (dy / d) * enemy.speed * 1.6 * dt;
-      const s = Math.hypot(enemy.vx, enemy.vy);
-      if (s > enemy.speed) {
-        enemy.vx = (enemy.vx / s) * enemy.speed;
-        enemy.vy = (enemy.vy / s) * enemy.speed;
-      }
-      enemy.angle = Math.atan2(dy, dx);
-      enemy.fireTimer -= dt;
-      if (enemy.fireTimer <= 0) {
-        enemy.fireTimer = 2.4;
-        // Radial burst: a ring the player must slip between.
-        const count = 10;
-        const offset = Math.random() * Math.PI;
-        for (let i = 0; i < count; i += 1) {
-          world.enemyBullets.push(createBullet(
-            enemy.x, enemy.y, offset + (i / count) * Math.PI * 2, false,
-          ));
+      if (e.state === 'enter') {
+        e.z += 16 * dt;
+        if (e.z >= -98) {
+          e.z = -98;
+          e.state = 'fight';
+          game.announce('THE BULWARK', 'BRING IT DOWN');
         }
-        world.bossFired = true;
+      } else {
+        e.x = Math.sin(e.t * 0.22) * 9;
+        e.y = Math.cos(e.t * 0.17) * 2.6;
+        e.burstTimer -= dt;
+        if (e.burstTimer <= 0) {
+          e.burstTimer = e.hp < e.maxHp * 0.4 ? 1.7 : 2.4;
+          for (let i = 0; i < 3; i += 1) {
+            const spread = (i - 1) * 0.16;
+            const [vx, vy, vz] = aimAtPlayer(game, e.x, e.y, e.z, 44);
+            const len = Math.hypot(vx, vy) || 1;
+            const px = (-vy / len) * spread * 44;
+            const py = (vx / len) * spread * 44;
+            game.bolts.push(createBolt(e.x, e.y - 2, e.z + 14, vx + px, vy + py, vz, false, { deathName: 'THE BULWARK', verb: 'SHOT DOWN' }));
+          }
+          game.sound.shoot();
+        }
       }
       break;
     }
     default:
-      break;
+      e.z += (scroll + e.speed) * dt;
   }
 
-  enemy.x += enemy.vx * dt;
-  enemy.y += enemy.vy * dt;
-  // Enemies bounce softly off the arena walls instead of leaving.
-  if (enemy.x < enemy.radius) { enemy.x = enemy.radius; enemy.vx = Math.abs(enemy.vx); }
-  if (enemy.x > VIEW.width - enemy.radius) { enemy.x = VIEW.width - enemy.radius; enemy.vx = -Math.abs(enemy.vx); }
-  if (enemy.y < enemy.radius) { enemy.y = enemy.radius; enemy.vy = Math.abs(enemy.vy); }
-  if (enemy.y > VIEW.height - enemy.radius) { enemy.y = VIEW.height - enemy.radius; enemy.vy = -Math.abs(enemy.vy); }
+  if (e.type !== 'minelayer' && e.type !== 'bulwark') {
+    e.x += e.vx * dt;
+    e.y += e.vy * dt;
+  }
+  if (e.z > CONFIG.despawnZ) e.dead = true;
 }
 
-// --- cores, bullets, mines, particles ------------------------------------
+export function updateBolt(bolt, dt) {
+  bolt.x += bolt.vx * dt;
+  bolt.y += bolt.vy * dt;
+  bolt.z += bolt.vz * dt;
+  bolt.life -= dt;
+  if (bolt.life <= 0 || bolt.z < -240 || bolt.z > 20) bolt.dead = true;
+}
 
-export function updateCore(core, dt, player) {
+export function updateCore(core, dt, game) {
   core.t += dt;
-  core.life -= dt;
-  const d2 = dist2(core.x, core.y, player.x, player.y);
-  if (d2 < CONFIG.coreMagnetRadius * CONFIG.coreMagnetRadius) {
-    // Cores drift toward a near skiff: collecting feels generous.
-    const d = Math.sqrt(d2) || 1;
-    const pull = 900 * (1 - d / CONFIG.coreMagnetRadius);
-    core.vx += ((player.x - core.x) / d) * pull * dt;
-    core.vy += ((player.y - core.y) / d) * pull * dt;
+  const p = game.player;
+  const dx = p.x - core.x;
+  const dy = p.y - core.y;
+  const dz = 0 - core.z;
+  const dist = Math.hypot(dx, dy, dz);
+  if (dist < CONFIG.coreMagnetRadius && game.state === 'playing') {
+    // Close cores stream toward the ship: salvage tractor, short range.
+    const pull = 34 * (1 - dist / CONFIG.coreMagnetRadius) + 8;
+    core.vx = (dx / (dist || 1)) * pull;
+    core.vy = (dy / (dist || 1)) * pull;
+    core.vz = (dz / (dist || 1)) * pull;
+  } else {
+    core.vx = 0;
+    core.vy = 0;
+    core.vz = CONFIG.scrollSpeed;
   }
-  core.vx *= Math.pow(0.2, dt);
-  core.vy *= Math.pow(0.2, dt);
   core.x += core.vx * dt;
   core.y += core.vy * dt;
+  core.z += core.vz * dt;
+  if (core.z > CONFIG.despawnZ) core.dead = true;
 }
 
-export function updateBullet(bullet, dt) {
-  bullet.x += bullet.vx * dt;
-  bullet.y += bullet.vy * dt;
-  bullet.life -= dt;
+// ---- explosions -------------------------------------------------------------
+// Particles are simulated points (render.js draws them); debris chunks are
+// tumbling boxes. A flash entry lights the meshes around it for a moment.
+
+export function spawnExplosion(game, x, y, z, accentHex, scale = 1, debrisCount = 5) {
+  const rng = game.rng;
+  const accent = hexToRgb(accentHex);
+  const sparks = Math.round(26 * scale);
+  for (let i = 0; i < sparks; i += 1) {
+    const theta = rng() * Math.PI * 2;
+    const phi = Math.acos(2 * rng() - 1);
+    const speed = (4 + rng() * 15) * (0.7 + scale * 0.3);
+    const warm = rng() < 0.62;
+    const colour = warm
+      ? [1.0, 0.45 + rng() * 0.35, 0.10]
+      : accent;
+    game.particles.push({
+      kind: 'spark',
+      x, y, z,
+      vx: Math.sin(phi) * Math.cos(theta) * speed,
+      vy: Math.sin(phi) * Math.sin(theta) * speed,
+      vz: Math.cos(phi) * speed,
+      life: 0, maxLife: 0.45 + rng() * 0.7,
+      size: (0.5 + rng() * 0.9) * (0.8 + scale * 0.25),
+      colour,
+      drag: 1.6,
+    });
+  }
+  for (let i = 0; i < debrisCount; i += 1) {
+    game.debris.push({
+      kind: 'debris',
+      x: x + (rng() - 0.5) * 1.5, y: y + (rng() - 0.5) * 1.5, z: z + (rng() - 0.5) * 1.5,
+      vx: (rng() - 0.5) * 13, vy: (rng() - 0.5) * 13, vz: (rng() - 0.5) * 13 + 6,
+      rx: rng() * 3, ry: rng() * 3, rz: rng() * 3,
+      vrx: (rng() - 0.5) * 7, vry: (rng() - 0.5) * 7, vrz: (rng() - 0.5) * 7,
+      life: 0, maxLife: 0.9 + rng() * 0.8,
+      scale: (0.35 + rng() * 0.75) * (0.7 + scale * 0.3),
+    });
+  }
+  game.flashes.push({ x, y, z, t: 0, maxT: 0.28, scale: 7 * scale });
 }
 
-export function updateMine(mine, dt) {
-  mine.t += dt;
-  mine.life -= dt;
-  if (mine.armed > 0) mine.armed -= dt;
+export function spawnPickupBurst(game, x, y, z) {
+  const rng = game.rng;
+  for (let i = 0; i < 10; i += 1) {
+    const theta = rng() * Math.PI * 2;
+    const speed = 3 + rng() * 6;
+    game.particles.push({
+      kind: 'spark',
+      x, y, z,
+      vx: Math.cos(theta) * speed, vy: Math.sin(theta) * speed, vz: (rng() - 0.5) * 5,
+      life: 0, maxLife: 0.35 + rng() * 0.3,
+      size: 0.55 + rng() * 0.5,
+      colour: [0.35, 0.95, 1.0],
+      drag: 2.4,
+    });
+  }
 }
 
-export function updateParticle(particle, dt) {
-  particle.x += particle.vx * dt;
-  particle.y += particle.vy * dt;
-  particle.vx *= Math.pow(0.1, dt);
-  particle.vy *= Math.pow(0.1, dt);
-  particle.life -= dt;
-}
-
-export function updateFloatText(text, dt) {
-  text.y -= 42 * dt;
-  text.life -= dt;
+export function updateParticles(game, dt) {
+  for (const listName of ['particles', 'debris']) {
+    const list = game[listName];
+    for (let i = list.length - 1; i >= 0; i -= 1) {
+      const p = list[i];
+      p.life += dt;
+      if (p.life >= p.maxLife) {
+        list.splice(i, 1);
+        continue;
+      }
+      const drag = Math.max(0, 1 - (p.drag || 0) * dt);
+      p.vx *= drag; p.vy *= drag; p.vz *= drag;
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.z += p.vz * dt;
+      if (p.kind === 'debris') {
+        p.rx += p.vrx * dt;
+        p.ry += p.vry * dt;
+        p.rz += p.vrz * dt;
+      }
+    }
+  }
+  for (let i = game.flashes.length - 1; i >= 0; i -= 1) {
+    game.flashes[i].t += dt;
+    if (game.flashes[i].t >= game.flashes[i].maxT) game.flashes.splice(i, 1);
+  }
 }

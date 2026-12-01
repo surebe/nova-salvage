@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="icon" href="data:,">
-<title>NOVA SALVAGE — an arcade salvage run</title>
+<title>NOVA SALVAGE — a 3D arcade salvage run</title>
 <style>
   html, body {
     margin: 0;
@@ -18,18 +18,32 @@
     align-items: center;
     justify-content: center;
   }
-  #game {
-    display: block;
+  #stage {
+    position: relative;
     width: min(100vw, 177.78vh);
     height: min(100vh, 56.25vw);
-    image-rendering: auto;
+  }
+  #stage canvas {
+    position: absolute;
+    inset: 0;
+    display: block;
+    width: 100%;
+    height: 100%;
+  }
+  #gl {
+    background: #0e051c;
     cursor: crosshair;
-    background: #04050e;
+  }
+  #hud {
+    pointer-events: none;
   }
 </style>
 </head>
 <body>
-<canvas id="game" width="1280" height="720"></canvas>
+<div id="stage">
+  <canvas id="gl" width="1280" height="720"></canvas>
+  <canvas id="hud" width="1280" height="720"></canvas>
+</div>
 <script type="module" src="./src/main.js"></script>
 </body>
 </html>
