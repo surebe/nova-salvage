@@ -1,9 +1,10 @@
-// NOVA SALVAGE — gl.js
+// NEON RUSH — gl.js
 // The raw WebGL layer, written by hand (no engine, no library): column-major
 // 4x4 matrices, shader program plumbing, texture loading, and a mesh builder
-// that assembles flat-shaded triangle soup from primitives — every vertex
-// carries a position, a face normal, a diffuse colour and an emissive colour,
-// which is all the game's one mesh shader needs.
+// that assembles flat-shaded triangle soup from primitives and lofted
+// cross-sections — every vertex carries a position, a face normal, a
+// diffuse colour and an emissive colour, which is all the game's one mesh
+// shader needs.
 
 // ---- matrices (column-major, Float32Array(16)) ---------------------------
 
@@ -167,11 +168,32 @@ export function loadTexture(gl, url, onReady) {
   image.onload = () => {
     gl.bindTexture(gl.TEXTURE_2D, texture);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, image);
-    // The nebula photo is not power-of-two sized: clamp and skip mipmaps.
+    // The painted facade and skyline photos are not power-of-two sized:
+    // clamp and skip mipmaps.
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    if (onReady) onReady();
+  };
+  image.src = url;
+  return texture;
+}
+
+export function loadTextureRepeat(gl, url, onReady) {
+  const texture = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, texture);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([10, 9, 14, 255]));
+  const image = new Image();
+  image.onload = () => {
+    gl.bindTexture(gl.TEXTURE_2D, texture);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, image);
+    // The road texture is power-of-two sized: it may repeat and mipmap.
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.REPEAT);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.generateMipmap(gl.TEXTURE_2D);
     if (onReady) onReady();
   };
   image.src = url;
@@ -323,12 +345,51 @@ export class MeshBuilder {
     this.tri(matrix, null, b, f, c, colour, emissive); // right
   }
 
+  // A lofted body: a series of cross-sections along z, each a rectangle
+  // { z, w (half width), yb (bottom), yt (top) }, stitched into a closed
+  // solid with end caps. This is how a car body gets its shape — a low
+  // nose, swelling fenders, a pinched tail — instead of a plain box.
+  // Stations run front (-z) to rear (+z); windings face outward.
+  loft(matrix, stations, colour, emissive = [0, 0, 0]) {
+    const s = stations;
+    for (let i = 0; i + 1 < s.length; i += 1) {
+      const a = s[i];
+      const b = s[i + 1];
+      // Top.
+      this.quad(matrix, [-a.w, a.yt, a.z], [-b.w, b.yt, b.z], [b.w, b.yt, b.z], [a.w, a.yt, a.z], colour, emissive);
+      // Bottom.
+      this.quad(matrix, [-a.w, a.yb, a.z], [a.w, a.yb, a.z], [b.w, b.yb, b.z], [-b.w, b.yb, b.z], colour, emissive);
+      // Right (+x).
+      this.quad(matrix, [a.w, a.yb, a.z], [a.w, a.yt, a.z], [b.w, b.yt, b.z], [b.w, b.yb, b.z], colour, emissive);
+      // Left (-x).
+      this.quad(matrix, [-a.w, a.yb, a.z], [-b.w, b.yb, b.z], [-b.w, b.yt, b.z], [-a.w, a.yt, a.z], colour, emissive);
+    }
+    const f = s[0];
+    const r = s[s.length - 1];
+    // Front cap (-z) and rear cap (+z).
+    this.quad(matrix, [-f.w, f.yb, f.z], [-f.w, f.yt, f.z], [f.w, f.yt, f.z], [f.w, f.yb, f.z], colour, emissive);
+    this.quad(matrix, [-r.w, r.yb, r.z], [r.w, r.yb, r.z], [r.w, r.yt, r.z], [-r.w, r.yt, r.z], colour, emissive);
+  }
+
   build(gl) {
     const array = new Float32Array(this.data);
     const buffer = gl.createBuffer();
     gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
     gl.bufferData(gl.ARRAY_BUFFER, array, gl.STATIC_DRAW);
     return { buffer, count: array.length / STRIDE, stride: STRIDE };
+  }
+
+  // Upload into a caller-owned buffer for per-frame geometry (road
+  // furniture, lamp posts, dashes): returns the vertex count to draw.
+  buildInto(gl, buffer) {
+    const array = new Float32Array(this.data);
+    gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+    gl.bufferData(gl.ARRAY_BUFFER, array, gl.DYNAMIC_DRAW);
+    return array.length / STRIDE;
+  }
+
+  clear() {
+    this.data = [];
   }
 }
 

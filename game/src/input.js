@@ -1,8 +1,9 @@
-// NOVA SALVAGE — input.js
+// NEON RUSH — input.js
 // Keyboard and mouse state for the game: held keys by code, one-shot key
 // presses for the state machine (launch, restart, pause, mute), and the
-// mouse position over the canvas, which steers the aim point. Nothing here
-// knows what the game does with the input.
+// mouse, which only starts the run with a click. Steering is A/D or the
+// arrows; W/S (or up/down) trims the speed. Nothing here knows what the
+// game does with the input.
 
 export class Input {
   constructor(canvas) {
@@ -45,21 +46,18 @@ export class Input {
     canvas.addEventListener('contextmenu', (event) => event.preventDefault());
   }
 
-  // Flight axes in -1..1: strafe (x) and climb (y, up positive).
+  // Steering in -1..1: left is negative, right is positive.
   axisX() {
     const left = this.keys.has('KeyA') || this.keys.has('ArrowLeft') ? 1 : 0;
     const right = this.keys.has('KeyD') || this.keys.has('ArrowRight') ? 1 : 0;
     return right - left;
   }
 
+  // Speed trim in -1..1: W/up boosts, S/down brakes.
   axisY() {
     const up = this.keys.has('KeyW') || this.keys.has('ArrowUp') ? 1 : 0;
     const down = this.keys.has('KeyS') || this.keys.has('ArrowDown') ? 1 : 0;
     return up - down;
-  }
-
-  get firing() {
-    return this.mouse.down || this.keys.has('Space');
   }
 
   // One-shot: true only on the first frame after the key went down.

@@ -1,18 +1,21 @@
-// NOVA SALVAGE — render.js
+// NEON RUSH — render.js
 // The 3D renderer: raw WebGL, no engine. One lit-mesh shader (warm key
-// light, cool fill, cyan rim, purple fog, and a point flash so explosions
-// light the hulls around them) draws every ship; a textured sphere wrapped
-// in the painted nebula photo is the sky; layered nebula billboards and two
-// star fields give the flight its depth; additive glow billboards fake the
-// engine flames, bolt cores and explosion flashes; a point cloud carries
-// the sparks. The HUD lives in hud.js on a 2D canvas above this one.
+// light, cool neon fill, a specular streak for glossy paint, the player's
+// headlight pool and a point flash so crashes light the cars around
+// them) draws every vehicle; painted textures carry the city — two neon
+// facades on recycled building fronts, a skyline backdrop, and a wet
+// asphalt texture under geometry lane dashes and neon edge strips.
+// Additive glow billboards fake the lamps and light bars; flat decals
+// stretch their reflections down the wet road; two point clouds carry
+// the rain and the spray. The HUD lives in hud.js on a 2D canvas above.
 
 import {
-  createProgram, loadTexture, makeGlowTexture, mat4Compose, mat4Identity,
-  mat4LookAt, mat4Multiply, mat4Perspective, mat3Normal, transformPoint,
+  MeshBuilder, createProgram, loadTexture, loadTextureRepeat, makeGlowTexture,
+  mat4Compose, mat4Identity, mat4LookAt, mat4Multiply, mat4Perspective,
+  mat3Normal, place, transformPoint,
 } from './gl.js';
 import { buildModels } from './models.js';
-import { CONFIG, PALETTE, VIEW, clamp, hexToRgb } from './config.js';
+import { CONFIG, PALETTE, VIEW, clamp, lerp, mulberry32 } from './config.js';
 import { Hud } from './hud.js';
 
 const MESH_VS = `
@@ -41,6 +44,8 @@ precision mediump float;
 uniform vec3 uCamPos;
 uniform vec3 uFlashPos;
 uniform float uFlashStrength;
+uniform vec3 uLampPos;
+uniform float uLampStrength;
 uniform vec3 uRimColor;
 uniform float uRimStrength;
 uniform float uHitMix;
@@ -56,14 +61,21 @@ void main() {
   vec3 viewDir = normalize(uCamPos - vWorld);
   vec3 keyDir = normalize(vec3(-0.45, 0.75, 0.35));
   vec3 fillDir = normalize(vec3(0.55, -0.25, -0.65));
-  vec3 light = vec3(0.30, 0.28, 0.44) * 1.08;
-  light += vec3(1.0, 0.60, 0.32) * (max(dot(n, keyDir), 0.0) * 1.05);
-  light += vec3(0.34, 0.50, 0.86) * (max(dot(n, fillDir), 0.0) * 0.55);
+  vec3 light = vec3(0.26, 0.27, 0.46) * 1.10;
+  light += vec3(1.0, 0.62, 0.34) * (max(dot(n, keyDir), 0.0) * 1.02);
+  light += vec3(0.36, 0.52, 0.95) * (max(dot(n, fillDir), 0.0) * 0.60);
   vec3 toFlash = uFlashPos - vWorld;
   float flashDist = length(toFlash);
   float flashAtt = uFlashStrength / (1.0 + flashDist * flashDist * 0.004);
   light += vec3(1.0, 0.52, 0.18) * (flashAtt * max(dot(n, normalize(toFlash + vec3(0.001))), 0.0));
+  vec3 toLamp = uLampPos - vWorld;
+  float lampDist = length(toLamp);
+  float lampAtt = uLampStrength / (1.0 + lampDist * lampDist * 0.010);
+  light += vec3(0.75, 0.85, 1.0) * (lampAtt * max(dot(n, normalize(toLamp + vec3(0.001))), 0.0));
   vec3 col = vColor * light + vEmissive;
+  vec3 halfDir = normalize(keyDir + viewDir);
+  float spec = pow(max(dot(n, halfDir), 0.0), 42.0) * max(dot(n, keyDir), 0.0);
+  col += vec3(1.0, 0.82, 0.62) * (spec * 0.85);
   float rim = pow(1.0 - abs(dot(n, viewDir)), 3.0);
   col += uRimColor * (rim * uRimStrength);
   col = mix(col, vec3(1.25), uHitMix * 0.65);
@@ -76,9 +88,10 @@ const TEX_VS = `
 attribute vec3 aPos;
 attribute vec2 aUv;
 uniform mat4 uMvp;
+uniform vec2 uUvShift;
 varying vec2 vUv;
 void main() {
-  vUv = aUv;
+  vUv = aUv + uUvShift;
   gl_Position = uMvp * vec4(aPos, 1.0);
 }`;
 
@@ -102,7 +115,7 @@ varying vec3 vColor;
 varying float vAlpha;
 void main() {
   vec4 mv = uView * vec4(aPos, 1.0);
-  gl_PointSize = aSize * (200.0 / max(1.0, -mv.z));
+  gl_PointSize = clamp(aSize * (200.0 / max(1.0, -mv.z)), 1.0, 34.0);
   vColor = aColor;
   vAlpha = aAlpha;
   gl_Position = uProj * mv;
@@ -142,34 +155,30 @@ void main() {
 }`;
 
 const MAX_PARTICLES = 2600;
-const MAX_GLOWS = 420;
-const NEAR_STARS = 340;
+const MAX_GLOWS = 460;
+const RAIN_DROPS = 650;
+const CITY_SPAN = 276;
 
-function buildSkySphere() {
-  // A big inside-out sphere carrying the nebula photo (positions + uvs).
+function quadBufferData() {
+  return new Float32Array([
+    -0.5, -0.5, 0, 0, 0, 0.5, -0.5, 0, 1, 0, 0.5, 0.5, 0, 1, 1,
+    -0.5, -0.5, 0, 0, 0, 0.5, 0.5, 0, 1, 1, -0.5, 0.5, 0, 0, 1,
+  ]);
+}
+
+// The road surface in camera space: one long quad whose texture scrolls
+// with the game's distance (uv v runs along -z, shifted per frame).
+function buildRoadData() {
   const data = [];
-  const widthSegs = 24;
-  const heightSegs = 14;
-  const radius = 430;
-  const pt = (i, j) => {
-    const phi = (j / heightSegs) * Math.PI - Math.PI / 2;
-    const theta = (i / widthSegs) * Math.PI * 2;
-    return [
-      Math.cos(phi) * Math.cos(theta) * radius,
-      Math.sin(phi) * radius,
-      Math.cos(phi) * Math.sin(theta) * radius,
-      i / widthSegs,
-      1 - j / heightSegs,
-    ];
-  };
-  const push = (p) => data.push(p[0], p[1], p[2], p[3], p[4]);
-  for (let i = 0; i < widthSegs; i += 1) {
-    for (let j = 0; j < heightSegs; j += 1) {
-      const a = pt(i, j); const b = pt(i + 1, j); const c = pt(i + 1, j + 1); const d = pt(i, j + 1);
-      push(a); push(c); push(b);
-      push(a); push(d); push(c);
-    }
-  }
+  const x0 = -9.2;
+  const x1 = 9.2;
+  const zNear = 20;
+  const zFar = -252;
+  const vNear = 0;
+  const vFar = (zNear - zFar) / 26;
+  const push = (x, z, u, v) => data.push(x, 0, z, u, v);
+  push(x0, zNear, 0, vNear); push(x1, zNear, 1, vNear); push(x1, zFar, 1, vFar);
+  push(x0, zNear, 0, vNear); push(x1, zFar, 1, vFar); push(x0, zFar, 0, vFar);
   return new Float32Array(data);
 }
 
@@ -188,86 +197,69 @@ export class Renderer {
     this.pointProgram = createProgram(gl, POINT_VS, POINT_FS);
     this.glowProgram = createProgram(gl, GLOW_VS, GLOW_FS);
     this.models = buildModels(gl);
-    this.nebulaTexture = loadTexture(gl, './sprites/nebula.jpg', null);
+    this.facadeTextures = [
+      loadTexture(gl, './tex/facade-a.jpg', null),
+      loadTexture(gl, './tex/facade-b.jpg', null),
+    ];
+    this.skylineTexture = loadTexture(gl, './tex/skyline.jpg', null);
+    this.roadTexture = loadTextureRepeat(gl, './tex/road.jpg', null);
     this.glowTexture = makeGlowTexture(gl);
 
-    // Sky sphere buffer (stride 5: pos3 + uv2).
-    this.skyBuffer = gl.createBuffer();
-    gl.bindBuffer(gl.ARRAY_BUFFER, this.skyBuffer);
-    gl.bufferData(gl.ARRAY_BUFFER, buildSkySphere(), gl.STATIC_DRAW);
-    this.skyCount = buildSkySphere().length / 5;
-
-    // A unit quad for nebula billboards, in the same pos+uv layout.
     this.quadBuffer = gl.createBuffer();
     gl.bindBuffer(gl.ARRAY_BUFFER, this.quadBuffer);
-    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([
-      -0.5, -0.5, 0, 0, 0, 0.5, -0.5, 0, 1, 0, 0.5, 0.5, 0, 1, 1,
-      -0.5, -0.5, 0, 0, 0, 0.5, 0.5, 0, 1, 1, -0.5, 0.5, 0, 0, 1,
-    ]), gl.STATIC_DRAW);
+    gl.bufferData(gl.ARRAY_BUFFER, quadBufferData(), gl.STATIC_DRAW);
+    this.roadBuffer = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.roadBuffer);
+    gl.bufferData(gl.ARRAY_BUFFER, buildRoadData(), gl.STATIC_DRAW);
+    this.furnitureBuffer = gl.createBuffer();
+    this.furniture = new MeshBuilder();
 
-    // Far stars: fixed points on a shell, drawn with the sky.
-    const farData = [];
-    const starRng = (() => { let s = 1234567; return () => { s = (s * 1103515245 + 12345) & 0x7fffffff; return s / 0x7fffffff; }; })();
-    for (let i = 0; i < 650; i += 1) {
-      const theta = starRng() * Math.PI * 2;
-      const phi = Math.acos(2 * starRng() - 1);
-      const r = 395;
-      const bright = 0.35 + starRng() * 0.65;
-      const tint = starRng();
-      farData.push(
-        Math.sin(phi) * Math.cos(theta) * r, Math.cos(phi) * r * 0.7, Math.sin(phi) * Math.sin(theta) * r,
-        0.75 + tint * 0.25, 0.8 + tint * 0.15, 1.0,
-        1.1 + starRng() * 1.6, bright,
-      );
+    // Buildings: two seeded rows flanking the road, recycled by wrapping
+    // their z through the city span as the distance scrolls.
+    const rng = mulberry32(1977);
+    this.buildings = [];
+    for (const side of [-1, 1]) {
+      let z = 26;
+      while (z > -CITY_SPAN + 26) {
+        const depth = 13 + rng() * 8;
+        const height = 17 + rng() * 36;
+        z -= depth / 2;
+        this.buildings.push({
+          side,
+          zBase: z + CITY_SPAN / 2,
+          depth,
+          height,
+          front: 13.5 + rng() * 5.5,
+          tex: rng() < 0.55 ? 0 : 1,
+          tint: 0.62 + rng() * 0.45,
+        });
+        z -= depth / 2 + 1.5 + rng() * 5;
+      }
     }
-    this.farStarBuffer = gl.createBuffer();
-    gl.bindBuffer(gl.ARRAY_BUFFER, this.farStarBuffer);
-    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(farData), gl.STATIC_DRAW);
-    this.farStarCount = 650;
 
-    // Near stars stream past for speed; recycled in a box around the camera.
-    this.nearStars = [];
-    for (let i = 0; i < NEAR_STARS; i += 1) {
-      this.nearStars.push({
-        x: (starRng() * 2 - 1) * 95,
-        y: (starRng() * 2 - 1) * 62,
-        z: -230 + starRng() * 245,
-        size: 0.8 + starRng() * 1.5,
-        bright: 0.25 + starRng() * 0.6,
+    // Rain: drops in a box around the camera, recycled as they fall.
+    this.rain = [];
+    for (let i = 0; i < RAIN_DROPS; i += 1) {
+      this.rain.push({
+        x: (rng() * 2 - 1) * 34,
+        y: rng() * 42,
+        z: 16 - rng() * 140,
+        speed: 46 + rng() * 22,
       });
     }
 
-    // Nebula billboards: big soft copies of the photo, tinted, far ahead.
-    this.billboards = [];
-    const tints = [
-      [0.55, 0.30, 0.85], [0.85, 0.35, 0.75], [0.30, 0.55, 0.90],
-      [0.65, 0.30, 0.95], [0.45, 0.25, 0.80], [0.90, 0.45, 0.65],
-    ];
-    for (let i = 0; i < 15; i += 1) {
-      this.billboards.push({
-        x: (starRng() * 2 - 1) * 190,
-        y: (starRng() * 2 - 1) * 110,
-        z: -215 - starRng() * 130,
-        size: 130 + starRng() * 170,
-        rot: starRng() * Math.PI * 2,
-        spin: (starRng() - 0.5) * 0.01,
-        tint: tints[i % tints.length],
-        alpha: 0.19 + starRng() * 0.15,
-        flip: starRng() < 0.5 ? -1 : 1,
-      });
-    }
-
-    // Dynamic buffers for particles and glow quads.
     this.particleBuffer = gl.createBuffer();
     this.particleData = new Float32Array(MAX_PARTICLES * 8);
     this.glowBuffer = gl.createBuffer();
     this.glowData = new Float32Array(MAX_GLOWS * 6 * 9);
-    this.glowCount = 0;
+    this.decalData = new Float32Array(MAX_GLOWS * 6 * 9);
 
-    this.projection = mat4Perspective((62 * Math.PI) / 180, VIEW.width / VIEW.height, 0.1, 900);
+    this.projection = mat4Perspective((62 * Math.PI) / 180, VIEW.width / VIEW.height, 0.1, 700);
     this.view = mat4Identity();
     this.viewProj = mat4Identity();
-    this.camPos = [0, 5, 14];
+    this.camPos = [0, 4, 10];
+    this.camTarget = [0, 1, -16];
+    this.lampPositions = [];
   }
 
   // World -> HUD pixel coordinates (for floating score text).
@@ -280,30 +272,28 @@ export class Renderer {
     };
   }
 
-  addGlow(list, x, y, z, size, colour, alpha) {
-    list.push({ x, y, z, size, colour, alpha });
-  }
-
   render(game, dt) {
     this.hud.draw(game, this);
     if (!this.ok) return;
     const gl = this.gl;
     this.time += dt;
     const player = game.player;
-    const speedFactor = game.state === 'playing' ? 1 : game.state === 'title' ? 0.25 : game.state === 'gameover' ? 0.35 : 0;
+    const speedNorm = clamp(game.speed / 52, 0, 1);
 
-    // ---- camera: a chase view, lagging the ship and rolling with it ----
+    // ---- camera: a chase view behind the car, FOV widening with speed --
     const shake = game.shake || 0;
-    const shakeX = shake > 0 ? Math.sin(this.time * 71) * shake * 0.5 : 0;
-    const shakeY = shake > 0 ? Math.cos(this.time * 83) * shake * 0.4 : 0;
-    const camX = player.x * 0.55 + shakeX;
-    const camY = 4.8 + player.y * 0.38 + shakeY;
-    const camZ = 12.4;
+    const shakeX = shake > 0 ? Math.sin(this.time * 71) * shake * 0.35 : 0;
+    const shakeY = shake > 0 ? Math.cos(this.time * 83) * shake * 0.28 : 0;
+    const camX = player.x * 0.60 + shakeX;
+    const camY = 2.3 + shakeY;
+    const camZ = 5.4;
     this.camPos = [camX, camY, camZ];
-    const roll = clamp(-player.bank * 0.30, -0.2, 0.2);
+    this.camTarget = [player.x * 0.88, 1.0, -15];
+    const roll = clamp(-player.steer * 0.05, -0.06, 0.06);
     const up = [Math.sin(roll), Math.cos(roll), 0];
-    this.camTarget = [player.x * 0.82, 0.9 + player.y * 0.55, -26];
     this.view = mat4LookAt(this.camPos, this.camTarget, up);
+    const fov = (62 + speedNorm * 8) * Math.PI / 180;
+    this.projection = mat4Perspective(fov, VIEW.width / VIEW.height, 0.1, 700);
     this.viewProj = mat4Multiply(this.projection, this.view);
 
     gl.viewport(0, 0, VIEW.width, VIEW.height);
@@ -312,72 +302,160 @@ export class Renderer {
     gl.enable(gl.DEPTH_TEST);
     gl.disable(gl.CULL_FACE);
 
-    this.drawSky(game);
-    this.drawBillboards(game);
+    this.drawBackdrop(game);
+    this.drawRoad(game);
+    this.drawBuildings(game);
+    this.drawFurniture(game);
     this.drawMeshes(game);
-    this.drawGlows(game, speedFactor);
-    this.drawParticles(game, dt, speedFactor);
+    this.drawDecals(game);
+    this.drawGlows(game);
+    this.drawParticles(game, dt);
   }
 
-  drawSky(game) {
+  texUniforms() {
     const gl = this.gl;
     const program = this.texProgram;
-    gl.useProgram(program);
-    gl.depthMask(false);
-    gl.bindBuffer(gl.ARRAY_BUFFER, this.skyBuffer);
-    const aPos = gl.getAttribLocation(program, 'aPos');
-    const aUv = gl.getAttribLocation(program, 'aUv');
-    gl.enableVertexAttribArray(aPos);
-    gl.enableVertexAttribArray(aUv);
-    gl.vertexAttribPointer(aPos, 3, gl.FLOAT, false, 20, 0);
-    gl.vertexAttribPointer(aUv, 2, gl.FLOAT, false, 20, 12);
-    // The sky is centred on the camera and drifts very slowly.
-    const skyModel = mat4Multiply(
-      mat4Compose(this.camPos[0], this.camPos[1], this.camPos[2], 0, this.time * 0.004, 0, 1, 1, 1),
-      mat4Identity(),
-    );
-    gl.uniformMatrix4fv(gl.getUniformLocation(program, 'uMvp'), false, mat4Multiply(this.viewProj, skyModel));
-    gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D, this.nebulaTexture);
-    gl.uniform1i(gl.getUniformLocation(program, 'uTex'), 0);
-    gl.uniform4fv(gl.getUniformLocation(program, 'uTint'), [1.02, 0.95, 1.12, 1.0]);
-    gl.drawArrays(gl.TRIANGLES, 0, this.skyCount);
-    gl.depthMask(true);
+    return {
+      aPos: gl.getAttribLocation(program, 'aPos'),
+      aUv: gl.getAttribLocation(program, 'aUv'),
+      uMvp: gl.getUniformLocation(program, 'uMvp'),
+      uUvShift: gl.getUniformLocation(program, 'uUvShift'),
+      uTex: gl.getUniformLocation(program, 'uTex'),
+      uTint: gl.getUniformLocation(program, 'uTint'),
+    };
+  }
 
-    // Far stars, same pass family (points).
-    this.drawPointCloud(this.farStarBuffer, this.farStarCount, null, true);
+  bindTexAttribs(u, buffer, strideBytes) {
+    const gl = this.gl;
+    gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+    gl.enableVertexAttribArray(u.aPos);
+    gl.enableVertexAttribArray(u.aUv);
+    gl.vertexAttribPointer(u.aPos, 3, gl.FLOAT, false, strideBytes, 0);
+    gl.vertexAttribPointer(u.aUv, 2, gl.FLOAT, false, strideBytes, 12);
+  }
+
+  // The skyline backdrop: a wide painted plane far ahead, drifting a
+  // little with the camera for parallax, over a deep gradient sky quad.
+  drawBackdrop(game) {
+    const gl = this.gl;
+    const u = this.texUniforms();
+    gl.useProgram(this.texProgram);
+    gl.depthMask(false);
+    this.bindTexAttribs(u, this.quadBuffer, 20);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.uniform1i(u.uTex, 0);
+    gl.uniform2f(u.uUvShift, 0, 0);
+    // Sky gradient: reuse the skyline texture's top rows stretched tall
+    // and darkened — it reads as night haze above the towers.
+    gl.bindTexture(gl.TEXTURE_2D, this.skylineTexture);
+    const skyModel = mat4Compose(this.camPos[0] * 0.92, 120, -330, 0, 0, 0, 900, 300, 1);
+    gl.uniformMatrix4fv(u.uMvp, false, mat4Multiply(this.viewProj, skyModel));
+    gl.uniform4fv(u.uTint, [0.55, 0.55, 0.75, 1]);
+    gl.drawArrays(gl.TRIANGLES, 0, 6);
+    const cityModel = mat4Compose(this.camPos[0] * 0.88, 52, -300, 0, 0, 0, 780, 150, 1);
+    gl.uniformMatrix4fv(u.uMvp, false, mat4Multiply(this.viewProj, cityModel));
+    gl.uniform4fv(u.uTint, [0.92, 0.90, 1.05, 1]);
+    gl.drawArrays(gl.TRIANGLES, 0, 6);
+    gl.depthMask(true);
     void game;
   }
 
-  drawBillboards(game) {
+  drawRoad(game) {
     const gl = this.gl;
-    const program = this.texProgram;
-    gl.useProgram(program);
-    gl.depthMask(false);
-    gl.enable(gl.BLEND);
-    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-    gl.bindBuffer(gl.ARRAY_BUFFER, this.quadBuffer);
-    const aPos = gl.getAttribLocation(program, 'aPos');
-    const aUv = gl.getAttribLocation(program, 'aUv');
-    gl.enableVertexAttribArray(aPos);
-    gl.enableVertexAttribArray(aUv);
-    gl.vertexAttribPointer(aPos, 3, gl.FLOAT, false, 20, 0);
-    gl.vertexAttribPointer(aUv, 2, gl.FLOAT, false, 20, 12);
+    const u = this.texUniforms();
+    gl.useProgram(this.texProgram);
+    this.bindTexAttribs(u, this.roadBuffer, 20);
     gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D, this.nebulaTexture);
-    gl.uniform1i(gl.getUniformLocation(program, 'uTex'), 0);
-    const uMvp = gl.getUniformLocation(program, 'uMvp');
-    const uTint = gl.getUniformLocation(program, 'uTint');
-    for (const b of this.billboards) {
-      b.rot += b.spin * 0.016;
-      const model = mat4Compose(b.x, b.y, b.z, 0, 0, b.rot, b.size * b.flip, b.size, 1);
-      gl.uniformMatrix4fv(uMvp, false, mat4Multiply(this.viewProj, model));
-      gl.uniform4fv(uTint, [b.tint[0], b.tint[1], b.tint[2], b.alpha]);
+    gl.bindTexture(gl.TEXTURE_2D, this.roadTexture);
+    gl.uniform1i(u.uTex, 0);
+    gl.uniformMatrix4fv(u.uMvp, false, this.viewProj);
+    const shift = (game.distance / 26) % 1;
+    gl.uniform2f(u.uUvShift, 0, shift);
+    gl.uniform4fv(u.uTint, [0.82, 0.84, 0.95, 1]);
+    gl.drawArrays(gl.TRIANGLES, 0, 6);
+  }
+
+  // Building fronts: one textured quad each, tinted down toward the fog
+  // colour as they recede so the street feels deep.
+  drawBuildings(game) {
+    const gl = this.gl;
+    const u = this.texUniforms();
+    gl.useProgram(this.texProgram);
+    this.bindTexAttribs(u, this.quadBuffer, 20);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.uniform1i(u.uTex, 0);
+    gl.uniform2f(u.uUvShift, 0, 0);
+    let currentTex = -1;
+    for (const b of this.buildings) {
+      const z = ((b.zBase + game.distance) % CITY_SPAN) - CITY_SPAN / 2 - 12;
+      if (z > 30 || z < -252) continue;
+      if (b.tex !== currentTex) {
+        currentTex = b.tex;
+        gl.bindTexture(gl.TEXTURE_2D, this.facadeTextures[b.tex]);
+      }
+      const fogMix = clamp((-z - 30) / 200, 0, 0.72);
+      const t = b.tint * (1 - fogMix * 0.55);
+      const tint = [
+        lerp(t, PALETTE.fog[0] * 2.2, fogMix),
+        lerp(t, PALETTE.fog[1] * 2.2, fogMix),
+        lerp(t * 1.08, PALETTE.fog[2] * 2.2, fogMix),
+      ];
+      const model = mat4Compose(
+        b.side * b.front, b.height / 2 - 0.5, z,
+        0, b.side > 0 ? -Math.PI / 2 : Math.PI / 2, 0,
+        b.depth, b.height, 1,
+      );
+      gl.uniformMatrix4fv(u.uMvp, false, mat4Multiply(this.viewProj, model));
+      gl.uniform4fv(u.uTint, [tint[0], tint[1], tint[2], 1]);
       gl.drawArrays(gl.TRIANGLES, 0, 6);
     }
-    gl.disable(gl.BLEND);
-    gl.depthMask(true);
-    void game;
+  }
+
+  // Road furniture in one dynamic mesh: sidewalks, the neon edge strips,
+  // lane dashes and the streetlight poles — everything that gives the
+  // street its motion and rhythm.
+  drawFurniture(game) {
+    const gl = this.gl;
+    const b = this.furniture;
+    b.clear();
+    const I = null;
+    // Sidewalks: long raised slabs flanking the asphalt.
+    for (const side of [-1, 1]) {
+      b.box(place(side * 10.6, 0.02, -116, 0, 0, 0, 3.6, 0.22, 268), [0.05, 0.055, 0.09]);
+      // The signature neon edge strip where road meets sidewalk.
+      const strip = side < 0 ? PALETTE.neonMagenta : PALETTE.neonCyan;
+      b.box(place(side * 8.72, 0.06, -116, 0, 0, 0, 0.14, 0.10, 268), [0.02, 0.02, 0.03], [strip[0] * 0.9, strip[1] * 0.9, strip[2] * 0.9]);
+    }
+    // Lane dashes: three broken lines, offset by the distance travelled.
+    const period = 6.5;
+    const offset = game.distance % period;
+    for (const x of [-3.2, 0, 3.2]) {
+      for (let k = 0; k < 42; k += 1) {
+        const z = 15 + offset - k * period;
+        b.box(place(x, 0.035, z, 0, 0, 0, 0.15, 0.025, 3.1), [0.62, 0.66, 0.75], [0.05, 0.05, 0.06]);
+      }
+    }
+    // Streetlights: poles every 24 units, alternating sides, their heads
+    // hanging over the road. Positions are shared with the glow pass.
+    this.lampPositions = [];
+    const spacing = 24;
+    const base = game.distance % spacing;
+    const cycle = Math.floor(game.distance / spacing);
+    for (let k = 0; k < 12; k += 1) {
+      const z = 14 + base - k * spacing;
+      const side = ((k + cycle) % 2 === 0) ? -1 : 1;
+      const poleX = side * 9.9;
+      b.box(place(poleX, 2.9, z, 0, 0, 0, 0.17, 5.8, 0.17), [0.04, 0.045, 0.07]);
+      b.box(place(poleX - side * 0.85, 5.72, z, 0, 0, 0, 1.9, 0.13, 0.13), [0.04, 0.045, 0.07]);
+      b.box(place(poleX - side * 1.75, 5.62, z, 0, 0, 0, 0.72, 0.10, 0.30), [0.35, 0.22, 0.06], [1.9, 1.05, 0.30]);
+      this.lampPositions.push({ x: poleX - side * 1.75, y: 5.55, z });
+    }
+    void I;
+    const count = b.buildInto(gl, this.furnitureBuffer);
+    const u = this.meshUniforms();
+    gl.useProgram(this.meshProgram);
+    this.setSceneUniforms(game, u);
+    this.drawMeshBuffer(this.furnitureBuffer, count, u, mat4Identity(), [0.3, 0.4, 0.6], 0.05, 0);
   }
 
   meshUniforms() {
@@ -394,6 +472,8 @@ export class Renderer {
       uCamPos: gl.getUniformLocation(program, 'uCamPos'),
       uFlashPos: gl.getUniformLocation(program, 'uFlashPos'),
       uFlashStrength: gl.getUniformLocation(program, 'uFlashStrength'),
+      uLampPos: gl.getUniformLocation(program, 'uLampPos'),
+      uLampStrength: gl.getUniformLocation(program, 'uLampStrength'),
       uRimColor: gl.getUniformLocation(program, 'uRimColor'),
       uRimStrength: gl.getUniformLocation(program, 'uRimStrength'),
       uHitMix: gl.getUniformLocation(program, 'uHitMix'),
@@ -403,34 +483,9 @@ export class Renderer {
     };
   }
 
-  drawMesh(mesh, matrix, u, rimColour, rimStrength, hitMix) {
+  setSceneUniforms(game, u) {
     const gl = this.gl;
-    gl.bindBuffer(gl.ARRAY_BUFFER, mesh.buffer);
-    gl.enableVertexAttribArray(u.aPos);
-    gl.enableVertexAttribArray(u.aNormal);
-    gl.enableVertexAttribArray(u.aColor);
-    gl.enableVertexAttribArray(u.aEmissive);
-    const strideBytes = mesh.stride * 4;
-    gl.vertexAttribPointer(u.aPos, 3, gl.FLOAT, false, strideBytes, 0);
-    gl.vertexAttribPointer(u.aNormal, 3, gl.FLOAT, false, strideBytes, 12);
-    gl.vertexAttribPointer(u.aColor, 3, gl.FLOAT, false, strideBytes, 24);
-    gl.vertexAttribPointer(u.aEmissive, 3, gl.FLOAT, false, strideBytes, 36);
-    gl.uniformMatrix4fv(u.uModel, false, matrix);
-    gl.uniformMatrix4fv(u.uMvp, false, mat4Multiply(this.viewProj, matrix));
-    gl.uniformMatrix3fv(u.uNormalMat, false, mat3Normal(matrix));
-    gl.uniform3fv(u.uRimColor, rimColour);
-    gl.uniform1f(u.uRimStrength, rimStrength);
-    gl.uniform1f(u.uHitMix, hitMix);
-    gl.drawArrays(gl.TRIANGLES, 0, mesh.count);
-  }
-
-  drawMeshes(game) {
-    const gl = this.gl;
-    const program = this.meshProgram;
-    gl.useProgram(program);
-    const u = this.meshUniforms();
     gl.uniform3fv(u.uCamPos, this.camPos);
-    // The strongest live explosion flash lights the scene.
     let flashPos = [0, 0, -60];
     let flashStrength = 0;
     for (const flash of game.flashes) {
@@ -442,43 +497,84 @@ export class Renderer {
     }
     gl.uniform3fv(u.uFlashPos, flashPos);
     gl.uniform1f(u.uFlashStrength, flashStrength);
+    // The headlight pool: a cool light a few units ahead of the hero car.
+    const p = game.player;
+    gl.uniform3fv(u.uLampPos, [p.x, 1.1, -7.5]);
+    gl.uniform1f(u.uLampStrength, game.state === 'gameover' ? 0 : 2.6);
     gl.uniform3fv(u.uFogColor, PALETTE.fog);
-    gl.uniform1f(u.uFogNear, 55);
-    gl.uniform1f(u.uFogFar, 208);
+    gl.uniform1f(u.uFogNear, 48);
+    gl.uniform1f(u.uFogFar, 205);
+  }
 
+  drawMeshBuffer(buffer, count, u, matrix, rimColour, rimStrength, hitMix) {
+    const gl = this.gl;
+    gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+    gl.enableVertexAttribArray(u.aPos);
+    gl.enableVertexAttribArray(u.aNormal);
+    gl.enableVertexAttribArray(u.aColor);
+    gl.enableVertexAttribArray(u.aEmissive);
+    const strideBytes = 12 * 4;
+    gl.vertexAttribPointer(u.aPos, 3, gl.FLOAT, false, strideBytes, 0);
+    gl.vertexAttribPointer(u.aNormal, 3, gl.FLOAT, false, strideBytes, 12);
+    gl.vertexAttribPointer(u.aColor, 3, gl.FLOAT, false, strideBytes, 24);
+    gl.vertexAttribPointer(u.aEmissive, 3, gl.FLOAT, false, strideBytes, 36);
+    gl.uniformMatrix4fv(u.uModel, false, matrix);
+    gl.uniformMatrix4fv(u.uMvp, false, mat4Multiply(this.viewProj, matrix));
+    gl.uniformMatrix3fv(u.uNormalMat, false, mat3Normal(matrix));
+    gl.uniform3fv(u.uRimColor, rimColour);
+    gl.uniform1f(u.uRimStrength, rimStrength);
+    gl.uniform1f(u.uHitMix, hitMix);
+    gl.drawArrays(gl.TRIANGLES, 0, count);
+  }
+
+  drawMesh(mesh, matrix, u, rimColour, rimStrength, hitMix) {
+    this.drawMeshBuffer(mesh.buffer, mesh.count, u, matrix, rimColour, rimStrength, hitMix);
+  }
+
+  drawMeshes(game) {
+    const gl = this.gl;
+    gl.useProgram(this.meshProgram);
+    const u = this.meshUniforms();
+    this.setSceneUniforms(game, u);
     const player = game.player;
-    // The hero, unless it is in its post-hit blink.
+
+    // The hero car, blinking out during post-crash invulnerability.
     const blinkOff = player.invulnerable > 0 && Math.floor(this.time * 14) % 2 === 0 && game.state === 'playing';
-    if (game.state !== 'gameover' && !blinkOff) {
-      const m = mat4Compose(player.x, player.y, 0, player.pitch, player.yaw, player.bank, 1, 1, 1);
-      this.drawMesh(this.models.player, m, u, [0.25, 0.75, 0.9], 0.38, 0);
+    if (!blinkOff) {
+      const yaw = clamp(-player.vx * 0.013, -0.4, 0.4);
+      const m = mat4Compose(player.x, 0, 0, player.pitch || 0, yaw, clamp(-player.vx * 0.006, -0.12, 0.12), 1, 1, 1);
+      this.drawMesh(this.models.player, m, u, [0.95, 0.35, 0.3], 0.30, game.state === 'gameover' ? 0.25 : 0);
       player.renderMatrix = m;
+    } else {
+      player.renderMatrix = null;
     }
 
-    for (const e of game.enemies) {
-      const model = this.models[e.type];
+    for (const rival of game.rivals) {
+      const model = this.models[`rival-${rival.type}`];
       if (!model) continue;
-      let rz = e.roll;
-      if (e.type === 'weaver') rz += e.t * 1.3;
-      if (e.type === 'mine') rz = e.t * 1.4;
-      const m = mat4Compose(e.x, e.y, e.z, 0, Math.PI, rz, 1, 1, 1);
-      const accent = hexToRgb(e.accent);
-      this.drawMesh(model, m, u, accent, e.type === 'bulwark' ? 0.16 : 0.30, e.flash > 0 ? Math.min(1, e.flash) : 0);
-      e.renderMatrix = m;
+      const yaw = clamp(-(rival.targetX - rival.x) * 0.10, -0.28, 0.28);
+      const m = mat4Compose(rival.x, 0, rival.z, 0, yaw, 0, 1, 1, 1);
+      this.drawMesh(model, m, u, rival.paint, 0.22, rival.flash > 0 ? Math.min(1, rival.flash) : 0);
+      rival.renderMatrix = m;
     }
 
-    for (const core of game.cores) {
-      const bobY = core.y + Math.sin(core.t * 2.1) * 0.35;
-      const m = mat4Compose(core.x, bobY, core.z, Math.sin(core.t) * 0.3, core.t * 0.9, 0, 1, 1, 1);
-      this.drawMesh(this.models.crystal, m, u, [0.3, 0.85, 1.0], 0.5, 0);
+    if (game.boss && !game.boss.done) {
+      const boss = game.boss;
+      const yaw = clamp(-(boss.targetX - boss.x) * 0.05, -0.14, 0.14);
+      const m = mat4Compose(boss.x, 0, boss.z, 0, yaw, 0, 1.18, 1.18, 1.18);
+      this.drawMesh(this.models.truck, m, u, [0.5, 0.55, 0.7], 0.14, boss.flash > 0 ? Math.min(1, boss.flash) : 0);
+      boss.renderMatrix = m;
     }
 
-    for (const bolt of game.bolts) {
-      const len = Math.hypot(bolt.vx, bolt.vy, bolt.vz) || 1;
-      const yaw = Math.atan2(bolt.vx / len, bolt.vz / len);
-      const pitch = -Math.asin(clamp(bolt.vy / len, -1, 1));
-      const m = mat4Compose(bolt.x, bolt.y, bolt.z, pitch, yaw, 0, 1, 1, 1);
-      this.drawMesh(bolt.friendly ? this.models.boltPlayer : this.models.boltEnemy, m, u, [1, 0.8, 0.3], 0.2, 0);
+    for (const crate of game.crates) {
+      const m = mat4Compose(crate.x, 0, crate.z, 0, crate.seed || 0, 0, 1, 1, 1);
+      this.drawMesh(this.models.crate, m, u, [0.9, 0.5, 0.15], 0.12, 0);
+    }
+
+    for (const coin of game.coins) {
+      const bobY = 1.05 + Math.sin(coin.t * 2.6) * 0.13;
+      const m = mat4Compose(coin.x, bobY, coin.z, 0, coin.t * 2.4, 0, 1, 1, 1);
+      this.drawMesh(this.models.coin, m, u, [1.0, 0.8, 0.25], 0.55, 0);
     }
 
     for (const d of game.debris) {
@@ -489,56 +585,66 @@ export class Renderer {
     }
   }
 
-  collectGlows(game, speedFactor) {
+  addGlow(list, x, y, z, size, colour, alpha) {
+    list.push({ x, y, z, size, colour, alpha });
+  }
+
+  collectGlows(game) {
     const glows = [];
     const player = game.player;
-    const flicker = 0.85 + Math.sin(this.time * 43) * 0.15 + Math.sin(this.time * 61) * 0.08;
-    if (game.state !== 'gameover' && player.renderMatrix) {
+    // Streetlight halos.
+    for (const lamp of this.lampPositions) {
+      if (lamp.z < -230) continue;
+      this.addGlow(glows, lamp.x, lamp.y, lamp.z, 6.5, [1.0, 0.66, 0.28], 0.42);
+    }
+    // The hero's lights: tail bar behind, headlights ahead.
+    if (player.renderMatrix) {
+      const braking = game.input && game.input.axisY() < 0;
       for (const side of [1, -1]) {
-        const pos = transformPoint(player.renderMatrix, side * 0.62, -0.02, 2.75);
-        this.addGlow(glows, pos[0], pos[1], pos[2], (1.6 + speedFactor * 0.9) * flicker, [1.0, 0.52, 0.14], 0.75);
-        this.addGlow(glows, pos[0], pos[1], pos[2], 0.7 * flicker, [1.0, 0.85, 0.55], 0.8);
-      }
-      if (game.muzzle > 0) {
-        const pos = transformPoint(player.renderMatrix, 0, 0.1, -3.4);
-        this.addGlow(glows, pos[0], pos[1], pos[2], 2.0, [1.0, 0.85, 0.4], 0.85);
+        const tail = transformPoint(player.renderMatrix, side * 0.55, 0.74, 2.38);
+        this.addGlow(glows, tail[0], tail[1], tail[2], braking ? 1.7 : 1.15, [1.0, 0.10, 0.14], braking ? 0.85 : 0.55);
+        const head = transformPoint(player.renderMatrix, side * 0.52, 0.54, -2.36);
+        this.addGlow(glows, head[0], head[1], head[2], 1.25, [0.85, 0.92, 1.0], 0.38);
       }
     }
-    for (const e of game.enemies) {
-      if (!e.renderMatrix || e.z < -190) continue;
-      const accent = hexToRgb(e.accent);
-      if (e.type === 'bulwark') {
-        const pos = transformPoint(e.renderMatrix, 0, 0, 20.5);
-        this.addGlow(glows, pos[0], pos[1], pos[2], 9, [1.0, 0.45, 0.15], 0.35);
-      } else if (e.type === 'mine') {
-        const pulse = 0.8 + Math.sin(this.time * 6 + e.seed) * 0.45;
-        this.addGlow(glows, e.x, e.y, e.z, 1.7 * pulse, [1.0, 0.25, 0.15], 0.6);
-      } else {
-        const pos = transformPoint(e.renderMatrix, 0, 0, 2.0);
-        this.addGlow(glows, pos[0], pos[1], pos[2], 1.15, accent, 0.5);
+    for (const rival of game.rivals) {
+      if (!rival.renderMatrix || rival.z < -190) continue;
+      for (const side of [1, -1]) {
+        const tail = transformPoint(rival.renderMatrix, side * 0.55, 0.74, 2.42);
+        this.addGlow(glows, tail[0], tail[1], tail[2], rival.brake ? 1.5 : 0.95, [1.0, 0.12, 0.16], rival.brake ? 0.8 : 0.45);
       }
     }
-    for (const core of game.cores) {
-      const pulse = 2.6 + Math.sin(core.t * 3.2) * 0.5;
-      this.addGlow(glows, core.x, core.y + Math.sin(core.t * 2.1) * 0.35, core.z, pulse, [0.30, 0.85, 1.0], 0.55);
+    if (game.boss && !game.boss.done && game.boss.renderMatrix) {
+      const boss = game.boss;
+      for (const mx of [-1.1, 0, 1.1]) {
+        const pos = transformPoint(boss.renderMatrix, mx, 3.62, 1.72);
+        this.addGlow(glows, pos[0], pos[1], pos[2], 1.5, [1.0, 0.15, 0.18], 0.5);
+      }
+      for (const side of [1, -1]) {
+        const pos = transformPoint(boss.renderMatrix, side * 1.08, 0.62, 1.74);
+        this.addGlow(glows, pos[0], pos[1], pos[2], 1.6, [1.0, 0.12, 0.15], 0.6);
+      }
     }
-    for (const bolt of game.bolts) {
-      this.addGlow(glows, bolt.x, bolt.y, bolt.z, 1.5, bolt.friendly ? [1.0, 0.8, 0.25] : [1.0, 0.42, 0.15], 0.65);
+    for (const coin of game.coins) {
+      const pulse = 2.3 + Math.sin(coin.t * 3.4) * 0.45;
+      this.addGlow(glows, coin.x, 1.05 + Math.sin(coin.t * 2.6) * 0.13, coin.z, pulse, [1.0, 0.78, 0.22], 0.5);
     }
     for (const flash of game.flashes) {
       const k = flash.t / flash.maxT;
       this.addGlow(glows, flash.x, flash.y, flash.z, flash.scale * (0.7 + k * 1.7), [1.0, 0.62, 0.22], 0.9 * (1 - k));
       this.addGlow(glows, flash.x, flash.y, flash.z, flash.scale * 0.5 * (1 - k * 0.5), [1.0, 0.92, 0.75], 0.95 * (1 - k));
     }
+    // Distant city glow on the horizon, left purple and right blue.
+    this.addGlow(glows, this.camPos[0] - 120, 26, -235, 190, [0.55, 0.25, 0.95], 0.13);
+    this.addGlow(glows, this.camPos[0] + 120, 26, -235, 190, [0.25, 0.5, 1.0], 0.13);
     return glows;
   }
 
-  drawGlows(game, speedFactor) {
+  drawGlows(game) {
     const gl = this.gl;
-    const glows = this.collectGlows(game, speedFactor);
+    const glows = this.collectGlows(game);
     const count = Math.min(glows.length, MAX_GLOWS);
     if (count === 0) return;
-    // Camera right/up from the view matrix, for facing quads.
     const v = this.view;
     const right = [v[0], v[4], v[8]];
     const up = [v[1], v[5], v[9]];
@@ -551,25 +657,82 @@ export class Renderer {
         [-1, -1, 0, 0], [1, -1, 1, 0], [1, 1, 1, 1],
         [-1, -1, 0, 0], [1, 1, 1, 1], [-1, 1, 0, 1],
       ];
-      for (const [cx, cy, u2, v2] of corners) {
+      for (const [cx, cy, uu, vv] of corners) {
         data[o++] = g.x + (right[0] * cx + up[0] * cy) * h;
         data[o++] = g.y + (right[1] * cx + up[1] * cy) * h;
         data[o++] = g.z + (right[2] * cx + up[2] * cy) * h;
-        data[o++] = u2;
-        data[o++] = v2;
+        data[o++] = uu;
+        data[o++] = vv;
         data[o++] = g.colour[0];
         data[o++] = g.colour[1];
         data[o++] = g.colour[2];
         data[o++] = g.alpha;
       }
     }
+    this.drawGlowBuffer(data.subarray(0, count * 6 * 9), count);
+  }
+
+  // Flat reflections on the wet asphalt: elongated glow quads lying on
+  // the road under lamps, tail lights and the neon edge strips.
+  drawDecals(game) {
+    const decals = [];
+    const add = (x, z, w, len, colour, alpha) => decals.push({ x, z, w, len, colour, alpha });
+    for (const lamp of this.lampPositions) {
+      if (lamp.z < -225) continue;
+      add(lamp.x, lamp.z + 2.5, 2.4, 13, [1.0, 0.62, 0.25], 0.13);
+    }
+    const player = game.player;
+    if (player.renderMatrix && game.state !== 'gameover') {
+      add(player.x, 2.2, 2.0, 7.5, [1.0, 0.12, 0.16], 0.30);
+      add(player.x, -6.5, 3.6, 10, [0.75, 0.85, 1.0], 0.09);
+    }
+    for (const rival of game.rivals) {
+      if (rival.z < -190 || rival.z > 8) continue;
+      add(rival.x, rival.z + 2.4, 1.9, 6.5, [1.0, 0.12, 0.16], rival.brake ? 0.26 : 0.13);
+    }
+    if (game.boss && !game.boss.done) {
+      add(game.boss.x, game.boss.z + 3.2, 2.6, 9, [1.0, 0.12, 0.16], 0.22);
+    }
+    // The neon strips reflect along both edges of the road.
+    add(-7.7, -110, 1.2, 235, PALETTE.neonMagenta, 0.055);
+    add(7.7, -110, 1.2, 235, PALETTE.neonCyan, 0.055);
+
+    const count = Math.min(decals.length, MAX_GLOWS);
+    if (count === 0) return;
+    const data = this.decalData;
+    let o = 0;
+    for (let i = 0; i < count; i += 1) {
+      const d = decals[i];
+      const hw = d.w / 2;
+      const hl = d.len / 2;
+      const corners = [
+        [-1, -1, 0, 0], [1, -1, 1, 0], [1, 1, 1, 1],
+        [-1, -1, 0, 0], [1, 1, 1, 1], [-1, 1, 0, 1],
+      ];
+      for (const [cx, cz, uu, vv] of corners) {
+        data[o++] = d.x + cx * hw;
+        data[o++] = 0.045;
+        data[o++] = d.z + cz * hl;
+        data[o++] = uu;
+        data[o++] = vv;
+        data[o++] = d.colour[0];
+        data[o++] = d.colour[1];
+        data[o++] = d.colour[2];
+        data[o++] = d.alpha;
+      }
+    }
+    this.drawGlowBuffer(data.subarray(0, count * 6 * 9), count);
+  }
+
+  drawGlowBuffer(data, count) {
+    const gl = this.gl;
     const program = this.glowProgram;
     gl.useProgram(program);
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
     gl.depthMask(false);
     gl.bindBuffer(gl.ARRAY_BUFFER, this.glowBuffer);
-    gl.bufferData(gl.ARRAY_BUFFER, data.subarray(0, count * 6 * 9), gl.DYNAMIC_DRAW);
+    gl.bufferData(gl.ARRAY_BUFFER, data, gl.DYNAMIC_DRAW);
     const aPos = gl.getAttribLocation(program, 'aPos');
     const aUv = gl.getAttribLocation(program, 'aUv');
     const aColor = gl.getAttribLocation(program, 'aColor');
@@ -588,14 +751,14 @@ export class Renderer {
     gl.disable(gl.BLEND);
   }
 
-  drawPointCloud(buffer, count, dynamicData, additive) {
+  drawPointCloud(count, dynamicData, additive) {
     const gl = this.gl;
     const program = this.pointProgram;
     gl.useProgram(program);
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.SRC_ALPHA, additive ? gl.ONE : gl.ONE_MINUS_SRC_ALPHA);
     gl.depthMask(false);
-    gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.particleBuffer);
     if (dynamicData) gl.bufferData(gl.ARRAY_BUFFER, dynamicData, gl.DYNAMIC_DRAW);
     const aPos = gl.getAttribLocation(program, 'aPos');
     const aColor = gl.getAttribLocation(program, 'aColor');
@@ -616,27 +779,31 @@ export class Renderer {
     gl.disable(gl.BLEND);
   }
 
-  drawParticles(game, dt, speedFactor) {
-    // Near stars first (behind everything else dynamic).
-    const starData = new Float32Array(NEAR_STARS * 8);
+  drawParticles(game, dt) {
+    // Rain first: slanted-feeling streaks of pale points falling fast,
+    // dragged toward the camera by the car's own speed.
+    const rainData = new Float32Array(RAIN_DROPS * 8);
     let o = 0;
-    for (const s of this.nearStars) {
-      s.z += (CONFIG.scrollSpeed * speedFactor + 6) * dt;
-      if (s.z > 16) {
-        s.z = -230;
-        s.x = (Math.random() * 2 - 1) * 95;
-        s.y = (Math.random() * 2 - 1) * 62;
+    const drift = game.speed * 0.92;
+    for (const drop of this.rain) {
+      drop.y -= drop.speed * dt;
+      drop.z += drift * dt;
+      if (drop.y < 0) {
+        drop.y = 38 + Math.random() * 5;
+        drop.x = this.camPos[0] + (Math.random() * 2 - 1) * 34;
+        drop.z = 14 - Math.random() * 130;
       }
-      starData[o++] = s.x + this.camPos[0] * 0.4;
-      starData[o++] = s.y + this.camPos[1] * 0.3;
-      starData[o++] = s.z;
-      starData[o++] = 0.85; starData[o++] = 0.9; starData[o++] = 1.0;
-      starData[o++] = s.size;
-      starData[o++] = s.bright * (0.4 + speedFactor * 0.6);
+      if (drop.z > 16) drop.z -= 132;
+      rainData[o++] = drop.x;
+      rainData[o++] = drop.y;
+      rainData[o++] = drop.z;
+      rainData[o++] = 0.62; rainData[o++] = 0.72; rainData[o++] = 1.0;
+      rainData[o++] = 1.15;
+      rainData[o++] = 0.34;
     }
-    this.drawPointCloud(this.particleBuffer, NEAR_STARS, starData, false);
+    this.drawPointCloud(RAIN_DROPS, rainData, false);
 
-    // Explosion sparks.
+    // Game particles: spray, sparks, smoke, sparkles.
     const particles = game.particles;
     const count = Math.min(particles.length, MAX_PARTICLES);
     if (count === 0) return;
@@ -647,9 +814,9 @@ export class Renderer {
       const fade = 1 - p.life / p.maxLife;
       data[o++] = p.x; data[o++] = p.y; data[o++] = p.z;
       data[o++] = p.colour[0]; data[o++] = p.colour[1]; data[o++] = p.colour[2];
-      data[o++] = p.size * 1.6;
-      data[o++] = fade;
+      data[o++] = p.size * (p.flavour === 'smoke' ? 2.6 : 1.5);
+      data[o++] = fade * (p.flavour === 'smoke' ? 0.30 : 0.85);
     }
-    this.drawPointCloud(this.particleBuffer, count, data.subarray(0, count * 8), true);
+    this.drawPointCloud(count, data.subarray(0, count * 8), true);
   }
 }

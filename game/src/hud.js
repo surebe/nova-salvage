@@ -1,10 +1,11 @@
-// NOVA SALVAGE — hud.js
-// Everything the player reads, drawn on a 2D canvas stacked over the WebGL
-// view: the score at the top, lives counted in the corner, the wave number,
-// the multiplier and its chain bar, the Bulwark's health bar, floating
-// score text projected from the 3D world, announcements, and the title,
-// pause and game-over screens. Criterion one of the bounty — a complete
-// arcade game visible in one screen — is this file's whole job.
+// NEON RUSH — hud.js
+// Everything the player reads, drawn on a 2D canvas stacked over the
+// WebGL view: the score at the top, lives counted in the corner, the
+// stage number, the chain multiplier and its bar, the speed readout,
+// the duel meter while the BIG RIG is on the road, floating score text
+// projected from the 3D world, announcements, and the title, pause and
+// game-over screens. Criterion one of the bounty — a complete arcade
+// game visible in one screen — is this file's whole job.
 
 import { CONFIG, PALETTE, VIEW } from './config.js';
 
@@ -20,7 +21,7 @@ export class Hud {
     const ctx = this.ctx;
     ctx.clearRect(0, 0, VIEW.width, VIEW.height);
     if (!renderer.ok) {
-      this.centerText('NOVA SALVAGE', 300, 64, PALETTE.scoreGold);
+      this.centerText('NEON RUSH', 300, 64, PALETTE.scoreGold);
       this.centerText('This game needs WebGL — try a desktop browser with hardware acceleration.', 360, 20, PALETTE.hudText);
       return;
     }
@@ -45,16 +46,25 @@ export class Hud {
       ctx.fillRect(0, 0, VIEW.width, VIEW.height);
     }
 
-    // Wave, top left.
+    // Stage, top left, with the run's progress under it.
     ctx.textAlign = 'left';
     ctx.textBaseline = 'top';
     ctx.fillStyle = PALETTE.hudText;
     ctx.font = `700 34px ${FONT}`;
-    ctx.fillText(`WAVE ${game.director.wave}`, 26, 18);
+    ctx.fillText(`STAGE ${game.stage}`, 26, 18);
     ctx.font = `600 15px ${FONT}`;
     ctx.fillStyle = PALETTE.hudDim;
-    const left = game.enemies.filter((e) => e.type !== 'mine').length + game.director.remaining;
-    ctx.fillText(game.director.boss ? 'THE BULWARK IS HERE' : `HOSTILES LEFT ${left}`, 28, 58);
+    if (game.duelActive && game.boss && !game.boss.done) {
+      ctx.fillText('DUEL — PASS THE BIG RIG', 28, 58);
+    } else {
+      ctx.fillText(`TRAFFIC ${game.rivals.length} ON ROAD`, 28, 58);
+    }
+    // Stage progress bar.
+    const progress = Math.min(1, game.stageDistance / game.stageLength);
+    ctx.fillStyle = 'rgba(255,255,255,0.16)';
+    ctx.fillRect(28, 82, 170, 5);
+    ctx.fillStyle = '#4de8ff';
+    ctx.fillRect(28, 82, 170 * progress, 5);
 
     // Score, top centre, with the multiplier and its chain bar.
     ctx.textAlign = 'center';
@@ -73,7 +83,7 @@ export class Hud {
     ctx.fillStyle = 'rgba(255,255,255,0.16)';
     ctx.fillRect(570, 114, 140, 5);
     if (chainFrac > 0) {
-      ctx.fillStyle = PALETTE.coreCyan;
+      ctx.fillStyle = PALETTE.coinGold;
       ctx.fillRect(570, 114, 140 * chainFrac, 5);
     }
 
@@ -99,19 +109,39 @@ export class Hud {
     ctx.font = `600 15px ${FONT}`;
     ctx.fillText(`BEST ${Math.max(game.best, game.score).toLocaleString('en-US')}`, 1254, 74);
 
-    // The Bulwark's health bar, under the score.
-    const boss = game.director.boss;
-    if (boss && game.state === 'playing') {
-      const frac = Math.max(0, boss.hp / boss.maxHp);
+    // The duel meter: a distance bar with the truck's marker and yours.
+    if (game.duelActive && game.boss && game.state === 'playing') {
+      const boss = game.boss;
+      const duelFrac = Math.min(1, game.stageDistance / game.stageLength);
       ctx.textAlign = 'center';
       ctx.fillStyle = PALETTE.danger;
       ctx.font = `700 15px ${FONT}`;
-      ctx.fillText('B U L W A R K', 640, 132);
+      ctx.fillText('B I G   R I G   D U E L', 640, 156);
       ctx.fillStyle = 'rgba(255,255,255,0.16)';
-      ctx.fillRect(440, 154, 400, 10);
-      ctx.fillStyle = PALETTE.danger;
-      ctx.fillRect(440, 154, 400 * frac, 10);
+      ctx.fillRect(440, 178, 400, 10);
+      ctx.fillStyle = 'rgba(255,77,109,0.5)';
+      ctx.fillRect(440, 178, 400 * duelFrac, 10);
+      // Truck marker: how far down the duel road the rig has travelled.
+      // The two labels sit on opposite sides of the bar so they can
+      // never collide when the markers are close.
+      const truckFrac = Math.min(1, Math.max(0, (game.stageDistance - boss.z) / game.stageLength));
+      ctx.fillStyle = '#eaf2ff';
+      ctx.fillRect(440 + 400 * truckFrac - 2, 174, 4, 18);
+      ctx.font = `700 11px ${FONT}`;
+      ctx.fillText('RIG', 440 + 400 * truckFrac, 168);
+      ctx.fillStyle = PALETTE.scoreGold;
+      ctx.fillRect(440 + 400 * duelFrac - 2, 174, 4, 18);
+      ctx.fillText('YOU', 440 + 400 * duelFrac, 204);
     }
+
+    // Speed, bottom right.
+    ctx.textAlign = 'right';
+    ctx.fillStyle = PALETTE.hudText;
+    ctx.font = `800 30px ${FONT}`;
+    ctx.fillText(`${Math.round(game.speed * 4.3)}`, 1196, 664);
+    ctx.fillStyle = PALETTE.hudDim;
+    ctx.font = `700 13px ${FONT}`;
+    ctx.fillText('KM/H', 1254, 676);
 
     // Floating score text, projected from the world.
     ctx.textAlign = 'center';
@@ -126,7 +156,7 @@ export class Hud {
     }
     ctx.globalAlpha = 1;
 
-    // Wave announcements, centre screen.
+    // Announcements, centre screen.
     if (game.announcement && game.announcement.timer > 0) {
       const a = game.announcement;
       const alpha = Math.min(1, a.timer / 0.6);
@@ -142,20 +172,12 @@ export class Hud {
       ctx.globalAlpha = 1;
     }
 
-    // Crosshair at the mouse, and the controls reminder along the bottom.
+    // The controls reminder along the bottom.
     if (game.state === 'playing') {
-      const { x, y } = game.input.mouse;
-      ctx.strokeStyle = 'rgba(77,232,255,0.9)';
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.arc(x, y, 11, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.fillStyle = 'rgba(77,232,255,0.9)';
-      ctx.fillRect(x - 1.5, y - 1.5, 3, 3);
       ctx.textAlign = 'center';
-      ctx.fillStyle = 'rgba(143,184,216,0.75)';
+      ctx.fillStyle = 'rgba(143,168,216,0.75)';
       ctx.font = `600 14px ${FONT}`;
-      ctx.fillText('WASD / ARROWS — FLY      MOUSE — AIM      HOLD CLICK / SPACE — FIRE      P — PAUSE      M — MUTE', 640, 692);
+      ctx.fillText('A / D — STEER      W — BOOST      S — BRAKE      P — PAUSE      M — MUTE', 640, 692);
     }
   }
 
@@ -163,21 +185,21 @@ export class Hud {
     const ctx = this.ctx;
     const gradient = ctx.createLinearGradient(0, 0, 0, VIEW.height);
     gradient.addColorStop(0, 'rgba(3,4,14,0.55)');
-    gradient.addColorStop(0.5, 'rgba(3,4,14,0.18)');
+    gradient.addColorStop(0.5, 'rgba(3,4,14,0.16)');
     gradient.addColorStop(1, 'rgba(3,4,14,0.66)');
     ctx.fillStyle = gradient;
     ctx.fillRect(0, 0, VIEW.width, VIEW.height);
     ctx.textAlign = 'center';
-    ctx.fillStyle = PALETTE.coreCyan;
+    ctx.fillStyle = '#4de8ff';
     ctx.font = `700 19px ${FONT}`;
-    ctx.fillText('A  S A L V A G E  R U N  A T  T H E  E D G E  O F  A  D Y I N G  S T A R', 640, 148);
+    ctx.fillText('A   M I D N I G H T   R U N   T H R O U G H   T H E   N E O N   C I T Y', 640, 148);
     ctx.fillStyle = PALETTE.hudText;
     ctx.font = `900 96px ${FONT}`;
-    ctx.fillText('NOVA SALVAGE', 640, 178);
+    ctx.fillText('NEON RUSH', 640, 178);
     ctx.fillStyle = PALETTE.hudDim;
     ctx.font = `600 21px ${FONT}`;
-    ctx.fillText('The star is collapsing and throwing off its nova cores.', 640, 292);
-    ctx.fillText('Fly the SALV-07 through the hostiles, chain the cores to x8 — and do not get shredded.', 640, 322);
+    ctx.fillText('Thread five rival cars on a rain-slick highway, chain the gold to x8,', 640, 292);
+    ctx.fillText('and when the BIG RIG rolls out — pass it. One on one.', 640, 322);
     if (game.best > 0) {
       ctx.fillStyle = PALETTE.scoreGold;
       ctx.font = `800 24px ${FONT}`;
@@ -185,12 +207,12 @@ export class Hud {
     }
     ctx.fillStyle = PALETTE.hudText;
     ctx.font = `600 19px ${FONT}`;
-    ctx.fillText('WASD / ARROWS — FLY        MOUSE — AIM        HOLD CLICK / SPACE — FIRE', 640, 470);
+    ctx.fillText('A / D OR ARROWS — STEER        W / S — BOOST AND BRAKE', 640, 470);
     ctx.fillText('P — PAUSE        R — INSTANT RESTART        M — MUTE', 640, 500);
     if (Math.floor(game.time * 1.6) % 2 === 0) {
       ctx.fillStyle = PALETTE.scoreGold;
       ctx.font = `800 27px ${FONT}`;
-      ctx.fillText('PRESS ENTER OR CLICK TO LAUNCH', 640, 566);
+      ctx.fillText('PRESS ENTER OR CLICK TO DRIVE', 640, 566);
     }
   }
 
@@ -213,10 +235,10 @@ export class Hud {
     ctx.textAlign = 'center';
     ctx.fillStyle = PALETTE.danger;
     ctx.font = `900 84px ${FONT}`;
-    ctx.fillText('RUN OVER', 640, 128);
+    ctx.fillText('WRECKED', 640, 128);
     ctx.fillStyle = PALETTE.hudText;
     ctx.font = `700 27px ${FONT}`;
-    ctx.fillText(`${game.deathReason} — WAVE ${game.deathWave}`, 640, 238);
+    ctx.fillText(`${game.deathReason} — STAGE ${game.deathStage}`, 640, 238);
     ctx.fillStyle = PALETTE.hudDim;
     ctx.font = `700 16px ${FONT}`;
     ctx.fillText('F I N A L   S C O R E', 640, 308);
@@ -225,16 +247,16 @@ export class Hud {
     ctx.fillText(game.finalScore.toLocaleString('en-US'), 640, 336);
     ctx.fillStyle = PALETTE.hudText;
     ctx.font = `700 23px ${FONT}`;
-    ctx.fillText(`WAVE ${game.waveReached} REACHED        BEST COMBO x${game.bestCombo}        CORES ${game.coresCollected}`, 640, 452);
+    ctx.fillText(`STAGE ${game.stageReached} REACHED        BEST COMBO x${game.bestCombo}        COINS ${game.coinsCollected}`, 640, 452);
     if (game.finalScore >= game.best && game.finalScore > 0) {
-      ctx.fillStyle = PALETTE.coreCyan;
+      ctx.fillStyle = '#4de8ff';
       ctx.font = `800 22px ${FONT}`;
       ctx.fillText('NEW BEST RUN', 640, 492);
     }
     if (Math.floor(game.time * 1.6) % 2 === 0) {
       ctx.fillStyle = PALETTE.scoreGold;
       ctx.font = `800 25px ${FONT}`;
-      ctx.fillText('PRESS R TO SALVAGE AGAIN', 640, 556);
+      ctx.fillText('PRESS R TO DRIVE AGAIN', 640, 556);
     }
   }
 

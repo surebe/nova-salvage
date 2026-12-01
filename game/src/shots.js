@@ -1,119 +1,143 @@
-// NOVA SALVAGE — shots.js
+// NEON RUSH — shots.js
 // Staged scenes for the four screenshots, reached with ?shot=cover,
 // ?shot=action, ?shot=boss and ?shot=gameover. Each scene is built from
-// the game's real entities and rendered by the real render path — nothing
-// here draws anything itself. main.js freezes the step in shot mode, so a
-// staged explosion is still young when the shutter falls.
+// the game's real entities and rendered by the real render path —
+// nothing here draws anything itself. The cover mirrors the approved
+// concept art: the red hero low in the frame, five rival colours spread
+// across the lanes, a gold trail down the middle and the BIG RIG waiting
+// far ahead. main.js freezes the step in shot mode, so the spray and
+// sparks are still young when the shutter falls.
 
-import { createBolt, createCore, createEnemy, spawnExplosion } from './entities.js';
+import { CONFIG, RIVAL_TYPES, stageLength } from './config.js';
+import { createCoin, createCrate, createRival, spawnCrash, spawnParticles } from './entities.js';
 
-function baseRun(game, wave, score, chain, lives) {
+function typeById(id) {
+  return RIVAL_TYPES.find((r) => r.id === id);
+}
+
+function baseRun(game, stage, score, chain, lives) {
   game.state = 'playing';
   game.score = score;
   game.chain = chain;
   game.multiplier = Math.min(8, Math.max(1, chain));
   game.bestCombo = Math.min(8, chain + 2);
   game.chainTimer = 2.8;
-  game.coresCollected = chain * 2 + 3;
+  game.coinsCollected = chain * 3 + 4;
   game.player.lives = lives;
-  game.player.x = 0;
-  game.player.y = 0;
-  game.director.wave = wave;
-  game.director.queue = [];
-  game.director.active = true;
-  game.director.bossSpawned = false;
-  game.director.boss = null;
-  game.input.mouse.x = 745;
-  game.input.mouse.y = 275;
-  game.input.mouse.inside = true;
+  game.player.invulnerable = 0;
+  game.stage = stage;
+  game.director.stage = stage;
+  game.director.bossStage = false;
+  game.stageLength = stageLength(stage);
+  game.stageDistance = Math.round(game.stageLength * 0.3);
+  game.distance = 137.4;
+  game.speed = 36;
+  game.announcement = null;
 }
 
-function addEnemy(game, type, x, y, z) {
-  const e = createEnemy(type, x, y, z, game.director.wave, game.rng);
-  game.enemies.push(e);
-  return e;
+function addRival(game, id, x, z) {
+  const def = typeById(id);
+  const lane = CONFIG.laneCenters.indexOf(x) >= 0 ? CONFIG.laneCenters.indexOf(x) : 1;
+  const rival = createRival(def, lane, z, game.rng);
+  rival.x = x;
+  rival.targetX = x;
+  rival.changeTimer = 99;
+  game.rivals.push(rival);
+  return rival;
 }
 
-function addCore(game, x, y, z) {
-  game.cores.push(createCore(x, y, z, game.rng));
+function addCoin(game, x, z) {
+  game.coins.push(createCoin(x, z));
 }
 
-function fireRow(game, count, spread) {
-  for (let i = 0; i < count; i += 1) {
-    game.bolts.push(createBolt(-0.95 + (i % 2) * 1.9, -0.05, -6 - i * spread, 6, 1.5, -105, true));
-  }
+function addCoinTrail(game, x, zStart, count) {
+  for (let i = 0; i < count; i += 1) addCoin(game, x, zStart - i * CONFIG.coinTrailGap);
+}
+
+function farTruck(game, x, z) {
+  // A distant rig on the horizon of a normal stage: present for the
+  // composition, but no duel is running (duelActive stays false).
+  game.boss = {
+    kind: 'boss', x, lane: 1, targetX: x, z,
+    weaveTimer: 99, dropTimer: 99, done: false, passed: false, flash: 0, renderMatrix: null,
+  };
 }
 
 export function stageShot(game, name) {
   if (name === 'cover') {
-    baseRun(game, 3, 12450, 4, 3);
-    game.player.bank = -0.18;
-    addEnemy(game, 'drifter', -7, 2.5, -34);
-    addEnemy(game, 'weaver', 9, -2, -46);
-    addEnemy(game, 'dart', 5, 4, -26);
-    addCore(game, 3.5, -1, -20);
-    addCore(game, -4, 1.5, -30);
-    addCore(game, 10, 3, -55);
-    addCore(game, -11, -3, -62);
-    fireRow(game, 4, 7);
-    game.addText(3.5, 2.2, -20, '+200', '#4de8ff', 22);
+    baseRun(game, 2, 12450, 4, 3);
+    game.player.x = 0.2;
+    game.player.steer = 0.12;
+    addRival(game, 'blue', 5.1, -5.5);
+    addRival(game, 'yellow', -4.6, -8.5);
+    addRival(game, 'white', 2.4, -22);
+    addRival(game, 'green', -1.9, -25);
+    addRival(game, 'black', 5.2, -52);
+    farTruck(game, 0.3, -32);
+    addCoinTrail(game, 0.5, -11, 6);
+    addCoin(game, -5.6, -52);
+    addCoin(game, 6.1, -30);
+    game.addText(0.5, 2.4, -16, '+200', '#ffd94a', 22);
   } else if (name === 'action') {
-    baseRun(game, 4, 28900, 7, 2);
-    game.player.x = -3;
-    game.player.y = -1;
-    game.player.bank = 0.42;
-    addEnemy(game, 'drifter', 6, 2, -30);
-    addEnemy(game, 'splitter', -9, 3, -42);
-    addEnemy(game, 'weaver', 11, -3, -50);
-    addEnemy(game, 'dart', -4, -4, -24);
-    addEnemy(game, 'minelayer', 13, 5, -58);
-    const hurt = addEnemy(game, 'drifter', -2, 5, -36);
-    hurt.flash = 0.9;
-    addCore(game, -7, -2, -24);
-    addCore(game, 8, 4, -34);
-    fireRow(game, 6, 6);
-    game.bolts.push(createBolt(5, 1.5, -20, -8, -1, 42, false));
-    game.bolts.push(createBolt(-10, 4, -28, 10, -2, 42, false));
-    spawnExplosion(game, 6, 2, -32, '#ff8a5c', 1.5, 7);
-    spawnExplosion(game, -8, -2, -42, '#7dff5c', 1.1, 5);
-    game.damageFlash = 0.3;
-    game.addText(6, 4.6, -32, '+700', '#ffd94a', 24);
+    baseRun(game, 3, 28900, 7, 2);
+    game.player.x = -1.3;
+    game.player.steer = -0.55;
+    const blue = addRival(game, 'blue', 1.75, -4.5);
+    blue.brake = true;
+    addRival(game, 'yellow', -4.6, -30);
+    addRival(game, 'white', 3.4, -48);
+    addRival(game, 'green', -0.6, -66);
+    addRival(game, 'black', 5.2, -85);
+    addCoin(game, -0.9, -11);
+    addCoin(game, -0.7, -15.6);
+    addCoin(game, -0.4, -20.2);
+    addCoin(game, 0.0, -24.8);
+    spawnParticles(game, 'spark', 0.4, 0.7, -1.5, 10);
+    game.damageFlash = 0.22;
+    game.addText(-1.3, 3.4, -3, 'NEAR MISS +700', '#4de8ff', 23);
   } else if (name === 'boss') {
     baseRun(game, 5, 41200, 8, 2);
-    game.director.bossSpawned = true;
-    const boss = addEnemy(game, 'bulwark', 0, 1, -80);
-    boss.state = 'fight';
-    boss.t = 0.5;
-    boss.hp = Math.round(boss.maxHp * 0.6);
-    game.director.boss = boss;
-    addEnemy(game, 'drifter', -12, -3, -52);
-    addEnemy(game, 'dart', 11, 5, -46);
-    addCore(game, -5, -2, -26);
-    addCore(game, 6, 2, -38);
-    fireRow(game, 6, 6);
-    game.bolts.push(createBolt(-4, -1, -56, 3, 0.5, 44, false));
-    game.bolts.push(createBolt(5, 3, -60, -3, -0.5, 44, false));
-    spawnExplosion(game, -15, 6, -56, '#ff4d6d', 0.9, 5);
-    game.addText(-13, 9, -56, '+150', '#ffd94a', 22);
+    game.director.bossStage = true;
+    game.duelActive = true;
+    game.stageLength = CONFIG.duelLength;
+    game.stageDistance = Math.round(CONFIG.duelLength * 0.58);
+    game.player.x = 3.1;
+    game.player.steer = 0.42;
+    game.boss = {
+      kind: 'boss', x: -0.9, lane: 1, targetX: -1.6, z: -15,
+      weaveTimer: 99, dropTimer: 99, done: false, passed: false, flash: 0, renderMatrix: null,
+    };
+    const crateA = createCrate(0.4, -10);
+    crateA.seed = 0.2;
+    game.crates.push(crateA);
+    const crateB = createCrate(-3.4, -16);
+    crateB.seed = -0.3;
+    game.crates.push(crateB);
+    addCoinTrail(game, 4.8, -14, 3);
   } else if (name === 'gameover') {
     game.state = 'gameover';
     game.score = 47850;
     game.finalScore = 47850;
     game.best = 47850;
-    game.deathReason = 'SHREDDED BY A DART';
-    game.deathWave = 6;
-    game.waveReached = 6;
+    game.deathReason = 'WRECKED BY THE BLACK PHANTOM';
+    game.deathStage = 6;
+    game.stageReached = 6;
     game.bestCombo = 8;
-    game.coresCollected = 23;
+    game.coinsCollected = 41;
     game.chain = 0;
     game.multiplier = 1;
     game.player.lives = 0;
-    game.director.wave = 6;
-    addEnemy(game, 'dart', -8, 3, -38);
-    addEnemy(game, 'drifter', 10, -2, -50);
-    addEnemy(game, 'weaver', 3, 5, -68);
-    addCore(game, -4, -3, -28);
-    addCore(game, 7, 2, -44);
-    spawnExplosion(game, 0, 0, -14, '#ff8a5c', 1.6, 8);
+    game.player.x = 0.8;
+    game.stage = 6;
+    game.director.stage = 6;
+    game.distance = 512.8;
+    game.speed = 9;
+    addRival(game, 'black', 2.6, -26);
+    addRival(game, 'yellow', -4.2, -44);
+    addRival(game, 'white', 0.4, -62);
+    addCoin(game, -2.2, -18);
+    addCoin(game, 4.4, -34);
+    spawnCrash(game, 0.8, 0, -0.5, 1.5);
+    spawnParticles(game, 'smoke', 0.8, 0.9, -0.5, 8);
   }
 }

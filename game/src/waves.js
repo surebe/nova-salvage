@@ -1,94 +1,127 @@
-// NOVA SALVAGE — waves.js
-// The wave director: builds each wave's spawn queue from the wave tables,
-// trickles hostiles in from far ahead of the player, drops the Bulwark
-// mini-boss on every 5th wave once the field is clear, and calls the wave
-// clear (with its bonus) when nothing is left alive.
+// NEON RUSH — waves.js
+// The stage director: it keeps five rival cars on the road, deals gold
+// coin trails down the lanes, measures the stage distance, and runs the
+// BIG RIG duel every fifth stage — the truck weaves to block the lanes
+// and sheds crates while the player tries to get past it before the duel
+// distance runs out. On the title screen it deals a sparse ambient flow
+// so the road behind the logo is alive.
 
-import { CONFIG, isBossWave, waveComposition, waveSpawnInterval } from './config.js';
-import { createEnemy } from './entities.js';
+import { CONFIG, RIVAL_TYPES, isBossStage, stageLength } from './config.js';
+import { createCoin, createCrate, createRival } from './entities.js';
 
-export class WaveDirector {
+export class StageDirector {
   constructor() {
-    this.wave = 0;
-    this.queue = [];
+    this.stage = 1;
+    this.bossStage = false;
     this.spawnTimer = 0;
-    this.betweenTimer = 0;
-    this.boss = null;
-    this.bossSpawned = false;
-    this.active = false;
+    this.coinTimer = 3;
+    this.bag = [];
+    this.ambientTimer = 0;
   }
 
-  get remaining() {
-    return this.queue.length;
-  }
-
-  get isBetweenWaves() {
-    return this.betweenTimer > 0;
-  }
-
-  startWave(wave, game) {
-    this.wave = wave;
-    this.queue = [];
-    for (const group of waveComposition(wave)) {
-      for (let i = 0; i < group.count; i += 1) this.queue.push(group.type);
+  // A shuffled bag of the five rival types: every colour reaches the
+  // road before any colour repeats.
+  nextType(game) {
+    if (this.bag.length === 0) {
+      this.bag = [...RIVAL_TYPES];
+      for (let i = this.bag.length - 1; i > 0; i -= 1) {
+        const j = Math.floor(game.rng() * (i + 1));
+        [this.bag[i], this.bag[j]] = [this.bag[j], this.bag[i]];
+      }
     }
-    // Shuffle so the trickle is mixed, not type by type.
-    for (let i = this.queue.length - 1; i > 0; i -= 1) {
-      const j = Math.floor(game.rng() * (i + 1));
-      [this.queue[i], this.queue[j]] = [this.queue[j], this.queue[i]];
-    }
+    return this.bag.pop();
+  }
+
+  startStage(game, stage) {
+    this.stage = stage;
+    this.bossStage = isBossStage(stage);
+    game.stage = stage;
+    game.stageDistance = 0;
+    game.stageLength = this.bossStage ? CONFIG.duelLength : stageLength(stage);
     this.spawnTimer = 0.4;
-    this.boss = null;
-    this.bossSpawned = false;
-    this.active = true;
-    game.announce(`WAVE ${wave}`, isBossWave(wave) ? 'THE BULWARK APPROACHES' : '');
-    if (isBossWave(wave)) game.sound.bossAlarm();
+    this.coinTimer = 2.2;
+    if (this.bossStage) {
+      game.startDuel();
+    } else {
+      game.announce(`STAGE ${stage}`, stage === 1 ? 'THREAD THE TRAFFIC — CHAIN THE GOLD' : 'THE CITY GETS FASTER');
+      // Open with a spread already on the road.
+      for (let i = 0; i < 3; i += 1) this.spawnRival(game, -70 - i * 55);
+    }
   }
 
-  spawnPoint(game) {
-    const rng = game.rng;
-    return {
-      x: (rng() * 2 - 1) * (CONFIG.fieldX + 5),
-      y: (rng() * 2 - 1) * (CONFIG.fieldY + 3),
-      z: CONFIG.spawnZ - rng() * 25,
-    };
+  spawnRival(game, z = CONFIG.rivalSpawnZ) {
+    const lane = Math.floor(game.rng() * 4);
+    // Never stack two cars in one lane near the spawn line.
+    for (const r of game.rivals) {
+      if (Math.abs(r.x - CONFIG.laneCenters[lane]) < 2 && Math.abs(r.z - z) < 16) return;
+    }
+    game.rivals.push(createRival(this.nextType(game), lane, z + (game.rng() - 0.5) * 10, game.rng));
+  }
+
+  spawnCoinTrail(game) {
+    const lane = Math.floor(game.rng() * 4);
+    const x = CONFIG.laneCenters[lane];
+    const count = 6 + Math.floor(game.rng() * 4);
+    for (let i = 0; i < count; i += 1) {
+      game.coins.push(createCoin(x, -205 - i * CONFIG.coinTrailGap));
+    }
   }
 
   update(dt, game) {
-    if (this.betweenTimer > 0) {
-      this.betweenTimer -= dt;
-      if (this.betweenTimer <= 0) this.startWave(this.wave + 1, game);
+    if (this.bossStage) {
+      this.updateDuel(dt, game);
       return;
     }
-    if (!this.active) return;
+    game.stageDistance += game.speed * dt;
+    // Keep the road full: five rivals, always.
+    this.spawnTimer -= dt;
+    if (this.spawnTimer <= 0) {
+      this.spawnTimer = 0.45;
+      if (game.rivals.length < CONFIG.rivalsOnRoad) this.spawnRival(game);
+    }
+    this.coinTimer -= dt;
+    if (this.coinTimer <= 0) {
+      this.coinTimer = 4.5 + game.rng() * 3;
+      this.spawnCoinTrail(game);
+    }
+    if (game.stageDistance >= game.stageLength) game.clearStage();
+  }
 
-    if (this.queue.length > 0) {
-      this.spawnTimer -= dt;
-      if (this.spawnTimer <= 0) {
-        this.spawnTimer = waveSpawnInterval(this.wave);
-        const type = this.queue.shift();
-        const point = this.spawnPoint(game);
-        game.enemies.push(createEnemy(type, point.x, point.y, point.z, this.wave, game.rng));
+  // The duel: one truck, no traffic. It weaves between lanes on a timer
+  // and drops a crate every few seconds; the player wins by passing it
+  // (handled in main.js when the truck falls behind the camera) and
+  // loses the duel when the distance runs out.
+  updateDuel(dt, game) {
+    game.stageDistance += game.speed * dt;
+    const boss = game.boss;
+    if (boss && !boss.done) {
+      boss.weaveTimer -= dt;
+      if (boss.weaveTimer <= 0) {
+        boss.weaveTimer = 1.9 + game.rng() * 1.3;
+        const next = Math.max(0, Math.min(3, boss.lane + (game.rng() < 0.5 ? -1 : 1) * (game.rng() < 0.3 ? 2 : 1)));
+        boss.lane = next;
+        boss.targetX = CONFIG.laneCenters[next];
+      }
+      boss.dropTimer -= dt;
+      if (boss.dropTimer <= 0 && boss.z < -14) {
+        boss.dropTimer = 2.3 + game.rng() * 0.9;
+        game.crates.push(createCrate(boss.x + (game.rng() - 0.5) * 0.8, boss.z + 6.5));
+        game.sound.crateDrop();
       }
     }
-
-    if (isBossWave(this.wave) && !this.bossSpawned && this.queue.length === 0) {
-      this.bossSpawned = true;
-      const boss = createEnemy('bulwark', 0, 1, -150, this.wave, game.rng);
-      game.enemies.push(boss);
-      this.boss = boss;
+    if (game.stageDistance >= game.stageLength && boss && !boss.done) {
+      game.duelEscaped();
     }
+  }
 
-    if (this.boss && !game.enemies.includes(this.boss)) this.boss = null;
-
-    // Wave clear: nothing left to spawn, nothing left alive, no boss.
-    if (this.queue.length === 0 && game.enemies.length === 0 && !this.boss) {
-      const bonus = CONFIG.waveClearBonus * this.wave * game.multiplier;
-      game.addScoreRaw(bonus);
-      game.announce(`WAVE ${this.wave} CLEAR`, `+${bonus.toLocaleString('en-US')} BONUS`);
-      game.sound.waveClear();
-      this.active = false;
-      this.betweenTimer = 2.6;
+  // Title and game-over backdrop: a thin stream of traffic and the odd
+  // coin trail, none of it scored.
+  updateAmbient(dt, game) {
+    this.ambientTimer -= dt;
+    if (this.ambientTimer <= 0) {
+      this.ambientTimer = 1.6;
+      if (game.rivals.length < 3) this.spawnRival(game);
+      if (game.coins.length < 5 && game.rng() < 0.4) this.spawnCoinTrail(game);
     }
   }
 }

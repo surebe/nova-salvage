@@ -1,26 +1,25 @@
-// NOVA SALVAGE — main.js
-// The game itself: state machine (title, playing, paused, game over), the
-// player, firing, collisions, scoring and the multiplier chain. Rendering
-// is render.js (WebGL) plus hud.js (the 2D overlay); the things that fly
-// live in entities.js; the wave director is waves.js.
+// NEON RUSH — main.js
+// The game itself: state machine (title, playing, paused, game over),
+// the player car, steering and speed, collisions, the chain multiplier
+// scoring, stage flow and the BIG RIG duel. Rendering is render.js
+// (WebGL) plus hud.js (the 2D overlay); the things on the road live in
+// entities.js; the stage director is waves.js.
 //
-// Fly with WASD or the arrows, aim with the mouse, hold click or Space to
-// fire. Chain nova cores to raise the multiplier to x8; a hit resets it.
+// Steer with A/D or the arrows, trim speed with W/S. Chain gold coins
+// and near misses to raise the multiplier to x8; a crash resets it.
 
-import { CONFIG, VIEW, clamp, lerp, mulberry32 } from './config.js';
+import { CONFIG, clamp, lerp, mulberry32, stageBaseSpeed } from './config.js';
 import { Input } from './input.js';
 import { SoundEngine } from './audio.js';
-import { WaveDirector } from './waves.js';
+import { StageDirector } from './waves.js';
 import {
-  createBolt, createCore, createEnemy, spawnExplosion, spawnPickupBurst,
-  updateBolt, updateCore, updateEnemy, updateParticles,
+  createCrate, spawnCrash, spawnParticles, updateCoin, updateCrate,
+  updateParticles, updateRival,
 } from './entities.js';
-import { mat4Compose, transformPoint } from './gl.js';
 import { Renderer } from './render.js';
 import { stageShot } from './shots.js';
 
-const CORE_DROP_CHANCE = 0.3;
-const BEST_KEY = 'nova-salvage-best';
+const BEST_KEY = 'neon-rush-best';
 
 function loadBest() {
   try {
@@ -42,7 +41,7 @@ class Game {
   constructor(glCanvas) {
     this.input = new Input(glCanvas);
     this.sound = new SoundEngine();
-    this.director = new WaveDirector();
+    this.director = new StageDirector();
     this.rng = mulberry32(20261202);
     this.state = 'title';
     this.time = 0;
@@ -52,15 +51,23 @@ class Game {
     this.multiplier = 1;
     this.bestCombo = 0;
     this.chainTimer = 0;
-    this.coresCollected = 0;
+    this.coinsCollected = 0;
+    this.stage = 1;
+    this.stageDistance = 0;
+    this.stageLength = 850;
+    this.distance = 0;
+    this.speed = 24;
+    this.boost = 0;
+    this.speedCut = 0;
     this.player = {
-      x: 0, y: 0, vx: 0, vy: 0,
-      lives: CONFIG.maxLives, invulnerable: 0,
-      bank: 0, yaw: 0, pitch: 0, renderMatrix: null,
+      x: 0, vx: 0, steer: 0, pitch: 0,
+      lives: CONFIG.maxLives, invulnerable: 0, renderMatrix: null,
     };
-    this.enemies = [];
-    this.bolts = [];
-    this.cores = [];
+    this.rivals = [];
+    this.coins = [];
+    this.crates = [];
+    this.boss = null;
+    this.duelActive = false;
     this.particles = [];
     this.debris = [];
     this.flashes = [];
@@ -68,21 +75,14 @@ class Game {
     this.announcement = null;
     this.damageFlash = 0;
     this.shake = 0;
-    this.muzzle = 0;
-    this.fireTimer = 0;
-    this.coreTimer = 1.2;
     this.deathReason = '';
-    this.deathWave = 0;
+    this.deathStage = 0;
     this.finalScore = 0;
-    this.waveReached = 0;
+    this.stageReached = 0;
     this.muted = false;
     this.shotMode = null;
     this.prevMouseDown = false;
-  }
-
-  // The headless playtest drives the game through this name.
-  get bullets() {
-    return this.bolts;
+    this.sprayAcc = 0;
   }
 
   announce(title, sub = '') {
@@ -103,6 +103,13 @@ class Game {
     this.score += points;
   }
 
+  bumpChain(amount) {
+    this.chain += amount;
+    this.chainTimer = CONFIG.chainWindowSeconds;
+    this.multiplier = Math.min(CONFIG.maxMultiplier, Math.max(1, this.chain));
+    this.bestCombo = Math.max(this.bestCombo, this.multiplier);
+  }
+
   startGame() {
     this.sound.ensure();
     this.score = 0;
@@ -110,10 +117,15 @@ class Game {
     this.multiplier = 1;
     this.bestCombo = 0;
     this.chainTimer = 0;
-    this.coresCollected = 0;
-    this.enemies = [];
-    this.bolts = [];
-    this.cores = [];
+    this.coinsCollected = 0;
+    this.distance = 0;
+    this.boost = 0;
+    this.speedCut = 0;
+    this.rivals = [];
+    this.coins = [];
+    this.crates = [];
+    this.boss = null;
+    this.duelActive = false;
     this.particles = [];
     this.debris = [];
     this.flashes = [];
@@ -121,21 +133,79 @@ class Game {
     this.announcement = null;
     this.damageFlash = 0;
     this.shake = 0;
-    this.muzzle = 0;
-    this.fireTimer = 0;
-    this.coreTimer = 1.2;
     const p = this.player;
-    p.x = 0; p.y = 0; p.vx = 0; p.vy = 0;
+    p.x = 0; p.vx = 0; p.steer = 0; p.pitch = 0;
     p.lives = CONFIG.maxLives;
     p.invulnerable = 1.2;
-    p.bank = 0; p.yaw = 0; p.pitch = 0;
-    this.director = new WaveDirector();
+    this.director = new StageDirector();
     this.state = 'playing';
-    this.director.startWave(1, this);
+    this.director.startStage(this, 1);
     this.sound.startBassLoop();
+    this.sound.startEngine();
   }
 
-  damagePlayer(deathName = 'A DART', verb = 'SHREDDED') {
+  // The duel begins: the road clears and the BIG RIG rolls out ahead.
+  startDuel() {
+    this.rivals = [];
+    this.coins = [];
+    this.crates = [];
+    this.duelActive = true;
+    this.boss = {
+      kind: 'boss',
+      x: CONFIG.laneCenters[1],
+      lane: 1,
+      targetX: CONFIG.laneCenters[1],
+      z: -150,
+      weaveTimer: 2.2,
+      dropTimer: 1.6,
+      done: false,
+      passed: false,
+      flash: 0,
+      renderMatrix: null,
+    };
+    this.announce('THE BIG RIG', 'PASS IT BEFORE THE LINE — ONE ON ONE');
+    this.sound.duelAlarm();
+  }
+
+  duelWon() {
+    const boss = this.boss;
+    boss.done = true;
+    boss.passed = true;
+    this.addScoreRaw(CONFIG.duelWinBonus);
+    this.addText(this.player.x, 3.2, -6, `+${CONFIG.duelWinBonus}`, '#ffd94a', 26);
+    this.announce('RIG DOWN', 'YOU TOOK THE DUEL');
+    this.sound.duelWin();
+    this.finishStage();
+  }
+
+  duelEscaped() {
+    const boss = this.boss;
+    boss.done = true;
+    boss.passed = false;
+    this.chain = 0;
+    this.multiplier = 1;
+    this.chainTimer = 0;
+    this.announce('THE RIG GOT AWAY', 'NO BONUS — THE RUN GOES ON');
+    this.finishStage();
+  }
+
+  clearStage() {
+    this.finishStage();
+  }
+
+  finishStage() {
+    const bonus = CONFIG.stageClearPerStage * this.stage;
+    this.addScoreRaw(bonus);
+    this.sound.stageClear();
+    this.crates = [];
+    this.director.startStage(this, this.stage + 1);
+    if (!this.director.bossStage) {
+      this.boss = null;
+      this.duelActive = false;
+    }
+  }
+
+  damagePlayer(reason) {
     if (this.state !== 'playing' || this.player.invulnerable > 0) return;
     const p = this.player;
     p.lives -= 1;
@@ -144,212 +214,165 @@ class Game {
     this.chain = 0;
     this.multiplier = 1;
     this.chainTimer = 0;
-    spawnExplosion(this, p.x, p.y, -1, '#ffb84d', 0.8, 4);
-    this.sound.hit();
+    this.speedCut = 0.9;
+    spawnCrash(this, p.x, 0, -0.5, 0.9);
+    this.sound.crash();
     if (p.lives <= 0) {
-      this.deathReason = `${verb} BY ${deathName}`;
-      this.deathWave = this.director.wave;
+      this.deathReason = reason;
+      this.deathStage = this.stage;
       this.finalScore = this.score;
-      this.waveReached = this.director.wave;
+      this.stageReached = this.stage;
       if (this.score > this.best) {
         this.best = this.score;
         saveBest(this.best);
       }
-      spawnExplosion(this, p.x, p.y, 0, '#ff8a5c', 2.2, 10);
+      spawnCrash(this, p.x, 0, 0, 2.0);
       this.shake = 1.6;
       this.state = 'gameover';
       this.sound.gameOver();
       this.sound.stopBassLoop();
+      this.sound.stopEngine();
     } else {
       p.invulnerable = CONFIG.invulnerableSeconds;
     }
   }
 
-  killEnemy(e) {
-    e.dead = true;
-    this.addScore(e.score, e.x, e.y, e.z);
-    const big = e.type === 'bulwark' || e.type === 'splitter' || e.type === 'minelayer';
-    spawnExplosion(this, e.x, e.y, e.z, e.accent, e.type === 'bulwark' ? 2.6 : big ? 1.3 : 1, e.type === 'bulwark' ? 12 : 5);
-    if (e.type === 'bulwark') {
-      this.shake = Math.max(this.shake, 1.2);
-      this.sound.bigExplosion();
-    } else if (big) {
-      this.sound.bigExplosion();
-    } else {
-      this.sound.enemyDie();
-    }
-    if (e.type === 'splitter') {
-      for (const off of [-1.7, 1.7]) {
-        this.enemies.push(createEnemy('mini', e.x + off, e.y + (off > 0 ? 0.9 : -0.9), e.z, this.director.wave, this.rng));
-      }
-    }
-    if (e.type !== 'mine' && this.rng() < CORE_DROP_CHANCE && this.cores.length < CONFIG.maxFieldCores + 6) {
-      this.cores.push(createCore(e.x, e.y, e.z, this.rng));
-    }
+  collectCoin(coin) {
+    coin.dead = true;
+    this.bumpChain(1);
+    this.coinsCollected += 1;
+    this.addScore(CONFIG.coinValue, coin.x, 2.2, coin.z);
+    spawnParticles(this, 'sparkle', coin.x, 1.1, coin.z, 7);
+    this.sound.coin(this.chain);
   }
 
-  collectCore(core) {
-    core.dead = true;
-    this.chain += 1;
-    this.chainTimer = CONFIG.chainWindowSeconds;
-    this.multiplier = Math.min(CONFIG.maxMultiplier, Math.max(1, this.chain));
-    this.bestCombo = Math.max(this.bestCombo, this.multiplier);
-    this.coresCollected += 1;
-    this.addScore(core.value, core.x, core.y, core.z);
-    spawnPickupBurst(this, core.x, core.y, core.z);
-    this.sound.pickup(this.chain);
+  nearMiss(rival) {
+    this.bumpChain(2);
+    this.addScore(CONFIG.nearMissValue, this.player.x, 2.8, -2);
+    this.addText(this.player.x, 3.6, -2, 'NEAR MISS', '#4de8ff', 19);
+    spawnParticles(this, 'spark', this.player.x + Math.sign(rival.x - this.player.x) * 1.1, 0.7, 0.5, 6);
+    this.sound.nearMiss();
   }
 
   updatePlayer(dt) {
     const p = this.player;
-    const ease = 1 - Math.exp(-dt * 9);
-    p.vx = lerp(p.vx, this.input.axisX() * CONFIG.playerSpeed, ease);
-    p.vy = lerp(p.vy, this.input.axisY() * CONFIG.playerSpeed, ease);
-    p.x = clamp(p.x + p.vx * dt, -CONFIG.fieldX, CONFIG.fieldX);
-    p.y = clamp(p.y + p.vy * dt, -CONFIG.fieldY, CONFIG.fieldY);
-    const tilt = 1 - Math.exp(-dt * 8);
-    p.bank = lerp(p.bank, clamp(-p.vx * 0.030, -0.9, 0.9), tilt);
-    p.yaw = lerp(p.yaw, clamp(-p.vx * 0.011, -0.45, 0.45), tilt);
-    p.pitch = lerp(p.pitch, clamp(p.vy * 0.011, -0.4, 0.4), tilt);
+    const ease = 1 - Math.exp(-dt * 7.5);
+    p.vx = lerp(p.vx, this.input.axisX() * CONFIG.steerSpeed, ease);
+    p.x = clamp(p.x + p.vx * dt, -CONFIG.roadHalfWidth + 0.4, CONFIG.roadHalfWidth - 0.4);
+    p.steer = lerp(p.steer, clamp(p.vx / CONFIG.steerSpeed, -1, 1), 1 - Math.exp(-dt * 9));
+    // Speed: stage cruise plus the W/S trim, cut hard after a crash.
+    const trim = this.input.axisY();
+    const targetBoost = trim > 0 ? CONFIG.boostMax : trim < 0 ? CONFIG.brakeMax : 0;
+    this.boost = lerp(this.boost, targetBoost, 1 - Math.exp(-dt * CONFIG.boostAccel * 0.28));
+    if (this.speedCut > 0) this.speedCut -= dt;
+    const cut = this.speedCut > 0 ? 0.45 : 1;
+    const target = clamp((stageBaseSpeed(this.stage) + this.boost) * cut, 11, 62);
+    this.speed = lerp(this.speed, target, 1 - Math.exp(-dt * 2.6));
+    p.pitch = lerp(p.pitch, clamp((target - this.speed) * 0.0022, -0.03, 0.045), 1 - Math.exp(-dt * 5));
     if (p.invulnerable > 0) p.invulnerable -= dt;
+    this.sound.setEngine(clamp(this.speed / 58, 0, 1), trim > 0);
   }
 
-  aimDirection(renderer) {
-    // The ray through the mouse from the chase camera, in world space.
-    const mouse = this.input.mouse;
-    const ndcX = mouse.inside ? (mouse.x / VIEW.width) * 2 - 1 : 0;
-    const ndcY = mouse.inside ? 1 - (mouse.y / VIEW.height) * 2 : 0.05;
-    const eye = renderer.camPos;
-    const target = renderer.camTarget || [0, 1, -26];
-    const f = [target[0] - eye[0], target[1] - eye[1], target[2] - eye[2]];
-    const fl = Math.hypot(f[0], f[1], f[2]) || 1;
-    const forward = [f[0] / fl, f[1] / fl, f[2] / fl];
-    let right = [forward[2], 0, -forward[0]];
-    const rl = Math.hypot(right[0], right[2]) || 1;
-    right = [right[0] / rl, 0, right[2] / rl];
-    const up = [
-      right[1] * forward[2] - right[2] * forward[1],
-      right[2] * forward[0] - right[0] * forward[2],
-      right[0] * forward[1] - right[1] * forward[0],
-    ];
-    const tanF = Math.tan((62 * Math.PI) / 360);
-    const aspect = VIEW.width / VIEW.height;
-    const d = [
-      forward[0] + right[0] * ndcX * tanF * aspect + up[0] * ndcY * tanF,
-      forward[1] + right[1] * ndcX * tanF * aspect + up[1] * ndcY * tanF,
-      forward[2] + right[2] * ndcX * tanF * aspect + up[2] * ndcY * tanF,
-    ];
-    const dl = Math.hypot(d[0], d[1], d[2]) || 1;
-    // A point far along the ray: bolts converge on it from the wing guns.
-    return [eye[0] + (d[0] / dl) * 80, eye[1] + (d[1] / dl) * 80, eye[2] + (d[2] / dl) * 80];
-  }
-
-  handleFire(dt, renderer) {
-    this.fireTimer -= dt;
-    if (!this.input.firing || this.fireTimer > 0) return;
-    this.fireTimer = CONFIG.fireCooldown;
+  // Tyre spray off the hero and any rival close ahead: the wet road
+  // has to read in every frame, not just in the concept art.
+  emitSpray(dt) {
+    this.sprayAcc += dt * (6 + this.speed * 0.9);
     const p = this.player;
-    const aimPoint = this.aimDirection(renderer);
-    const matrix = mat4Compose(p.x, p.y, 0, p.pitch, p.yaw, p.bank, 1, 1, 1);
-    for (const side of [-0.95, 0.95]) {
-      const pos = transformPoint(matrix, side, -0.05, -2.3);
-      const d = [aimPoint[0] - pos[0], aimPoint[1] - pos[1], aimPoint[2] - pos[2]];
-      const dl = Math.hypot(d[0], d[1], d[2]) || 1;
-      this.bolts.push(createBolt(
-        pos[0], pos[1], pos[2],
-        (d[0] / dl) * CONFIG.bulletSpeed, (d[1] / dl) * CONFIG.bulletSpeed, (d[2] / dl) * CONFIG.bulletSpeed,
-        true,
-      ));
+    while (this.sprayAcc >= 1) {
+      this.sprayAcc -= 1;
+      if (this.state !== 'gameover') {
+        const side = this.rng() < 0.5 ? -0.88 : 0.88;
+        spawnParticles(this, 'spray', p.x + side, 0.22, 1.9, 1, { vx: -p.vx * 0.12 });
+      }
+      for (const rival of this.rivals) {
+        if (rival.z > -55 && rival.z < -4 && this.rng() < 0.55) {
+          const side = this.rng() < 0.5 ? -0.88 : 0.88;
+          spawnParticles(this, 'spray', rival.x + side, 0.22, rival.z + 2.1, 1);
+        }
+      }
+      if (this.boss && !this.boss.done && this.boss.z > -70 && this.boss.z < -6) {
+        const side = this.rng() < 0.5 ? -1.0 : 1.0;
+        spawnParticles(this, 'spray', this.boss.x + side, 0.25, this.boss.z + 1.6, 1);
+      }
     }
-    this.muzzle = 0.055;
-    this.sound.shoot();
   }
 
   collisions() {
     const p = this.player;
-    for (const b of this.bolts) {
-      if (b.dead) continue;
-      if (b.friendly) {
-        for (const e of this.enemies) {
-          if (e.dead) continue;
-          const dx = b.x - e.x; const dy = b.y - e.y; const dz = b.z - e.z;
-          const r = e.radius + b.radius;
-          if (dx * dx + dy * dy + dz * dz < r * r) {
-            b.dead = true;
-            e.hp -= 1;
-            e.flash = 0.9;
-            if (e.hp <= 0) this.killEnemy(e);
-            break;
-          }
-        }
-      } else {
-        const dx = b.x - p.x; const dy = b.y - p.y; const dz = b.z;
-        const r = CONFIG.playerRadius + b.radius;
-        if (dx * dx + dy * dy + dz * dz < r * r) {
-          b.dead = true;
-          this.damagePlayer(b.sourceDeath, b.sourceVerb);
+    for (const rival of this.rivals) {
+      if (rival.dead) continue;
+      const dx = Math.abs(rival.x - p.x);
+      const overlapZ = rival.halfLength + CONFIG.playerHalfLength;
+      if (Math.abs(rival.z) < overlapZ && dx < rival.radius + CONFIG.playerHalfWidth) {
+        rival.dead = true;
+        rival.flash = 1;
+        spawnCrash(this, (rival.x + p.x) / 2, 0, rival.z, 1.1);
+        this.damagePlayer(`WRECKED BY ${rival.deathName}`);
+        continue;
+      }
+      // Fully past: a near miss inside the scare zone, else an overtake.
+      if (!rival.counted && rival.prevZ < overlapZ && rival.z >= overlapZ) {
+        rival.counted = true;
+        if (p.invulnerable <= 0 && dx < 3.9) this.nearMiss(rival);
+        else {
+          this.addScoreRaw(CONFIG.overtakeValue * this.multiplier);
+          this.sound.overtake();
         }
       }
     }
 
-    for (const e of this.enemies) {
-      if (e.dead) continue;
-      const dx = e.x - p.x;
-      const dy = e.y - p.y;
-      const dist = Math.hypot(dx, dy, e.z);
-      const hitR = e.radius + CONFIG.playerRadius;
-      if (e.type === 'mine' && dist < 3.6) {
-        e.dead = true;
-        spawnExplosion(this, e.x, e.y, e.z, e.accent, 1.2, 5);
-        this.sound.bigExplosion();
-        if (dist < hitR + 1.2) this.damagePlayer(e.deathName, e.verb);
-        continue;
-      }
-      if (dist < hitR) {
-        this.killEnemy(e);
-        this.damagePlayer(e.deathName, e.verb);
-        continue;
-      }
-      // Graze: a hostile slips past close enough to feel the wind.
-      if (!e.grazed && e.type !== 'mine' && e.z > 1.5 && e.z < 6.5) {
-        const d2d = Math.hypot(dx, dy);
-        if (d2d < CONFIG.grazeRadius + e.radius && d2d > hitR) {
-          e.grazed = true;
-          this.addScore(CONFIG.grazeValue, p.x, p.y + 2.2, 0);
-          this.sound.graze();
-        }
+    if (this.boss && !this.boss.done) {
+      const boss = this.boss;
+      const dx = Math.abs(boss.x - p.x);
+      if (Math.abs(boss.z) < 7.6 && dx < 1.35 + CONFIG.playerHalfWidth) {
+        boss.flash = 1;
+        spawnCrash(this, (boss.x + p.x) / 2, 0, boss.z + 3, 1.2);
+        this.damagePlayer('WRECKED BY THE BIG RIG');
       }
     }
 
-    for (const c of this.cores) {
-      if (c.dead) continue;
-      const dist = Math.hypot(c.x - p.x, c.y - p.y, c.z);
-      if (dist < CONFIG.coreCollectRadius + c.radius) this.collectCore(c);
+    for (const crate of this.crates) {
+      if (crate.dead) continue;
+      const dx = Math.abs(crate.x - p.x);
+      if (Math.abs(crate.z) < crate.halfLength + CONFIG.playerHalfLength && dx < crate.radius + CONFIG.playerHalfWidth) {
+        crate.dead = true;
+        spawnCrash(this, crate.x, 0, crate.z, 0.8);
+        this.sound.crateSmash();
+        this.damagePlayer('SLAMMED INTO A DROPPED CRATE');
+      }
+    }
+
+    for (const coin of this.coins) {
+      if (coin.dead) continue;
+      if (Math.abs(coin.z) < 2.4 && Math.abs(coin.x - p.x) < 1.6) this.collectCoin(coin);
     }
   }
 
-  updatePlaying(dt, renderer) {
-    this.director.update(dt, this);
+  updatePlaying(dt) {
     this.updatePlayer(dt);
-    this.handleFire(dt, renderer);
+    this.distance += this.speed * dt;
+    this.director.update(dt, this);
 
-    this.coreTimer -= dt;
-    if (this.coreTimer <= 0 && this.cores.length < CONFIG.maxFieldCores) {
-      this.coreTimer = CONFIG.coreSpawnSeconds;
-      const x = (this.rng() * 2 - 1) * CONFIG.fieldX;
-      const y = (this.rng() * 2 - 1) * CONFIG.fieldY;
-      this.cores.push(createCore(x, y, CONFIG.spawnZ + this.rng() * 30, this.rng));
+    for (const rival of this.rivals) {
+      rival.prevZ = rival.z;
+      updateRival(rival, dt, this);
     }
-
-    for (const e of [...this.enemies]) updateEnemy(e, dt, this);
-    for (const b of this.bolts) updateBolt(b, dt);
-    for (const c of this.cores) updateCore(c, dt, this);
+    if (this.boss && !this.boss.done) {
+      const boss = this.boss;
+      boss.x = lerp(boss.x, boss.targetX, 1 - Math.exp(-dt * 1.15));
+      boss.z += (this.speed - stageBaseSpeed(this.stage) * CONFIG.truckSpeedFactor) * dt;
+      if (boss.flash > 0) boss.flash = Math.max(0, boss.flash - dt * 3);
+      if (boss.z > 17) this.duelWon();
+    }
+    for (const coin of this.coins) updateCoin(coin, dt, this);
+    for (const crate of this.crates) updateCrate(crate, dt, this);
     updateParticles(this, dt);
     this.collisions();
+    this.emitSpray(dt);
 
-    this.enemies = this.enemies.filter((e) => !e.dead);
-    this.bolts = this.bolts.filter((b) => !b.dead);
-    this.cores = this.cores.filter((c) => !c.dead);
+    this.rivals = this.rivals.filter((r) => !r.dead);
+    this.coins = this.coins.filter((c) => !c.dead);
+    this.crates = this.crates.filter((c) => !c.dead);
 
     if (this.chain > 0) {
       this.chainTimer -= dt;
@@ -361,25 +384,26 @@ class Game {
   }
 
   updateAmbient(dt) {
-    // Title and game-over: the world keeps drifting past the wreck.
+    // Title and game-over: the city keeps rolling past the parked car.
     const p = this.player;
+    this.speed = lerp(this.speed, this.state === 'title' ? 24 : 9, 1 - Math.exp(-dt * 1.5));
+    this.distance += this.speed * dt;
     if (this.state === 'title') {
-      p.x = Math.sin(this.time * 0.35) * 4;
-      p.y = Math.sin(this.time * 0.8) * 1.2;
-      p.bank = Math.sin(this.time * 0.35 + 0.6) * 0.22;
-      p.yaw = Math.cos(this.time * 0.35) * 0.12;
-      p.pitch = Math.sin(this.time * 0.8 + 1) * 0.06;
-      if (this.cores.length < 6 && this.rng() < dt * 0.9) {
-        this.cores.push(createCore((this.rng() * 2 - 1) * 20, (this.rng() * 2 - 1) * 10, -60 - this.rng() * 80, this.rng));
-      }
+      p.x = Math.sin(this.time * 0.3) * 1.6;
+      p.steer = Math.cos(this.time * 0.3) * 0.3;
     }
-    for (const e of [...this.enemies]) updateEnemy(e, dt, this);
-    for (const b of this.bolts) updateBolt(b, dt);
-    for (const c of this.cores) updateCore(c, dt, this);
+    this.director.updateAmbient(dt, this);
+    for (const rival of this.rivals) {
+      rival.prevZ = rival.z;
+      updateRival(rival, dt, this);
+    }
+    for (const coin of this.coins) updateCoin(coin, dt, this);
+    for (const crate of this.crates) updateCrate(crate, dt, this);
     updateParticles(this, dt);
-    this.enemies = this.enemies.filter((e) => !e.dead);
-    this.bolts = this.bolts.filter((b) => !b.dead);
-    this.cores = this.cores.filter((c) => !c.dead);
+    this.emitSpray(dt);
+    this.rivals = this.rivals.filter((r) => !r.dead);
+    this.coins = this.coins.filter((c) => !c.dead);
+    this.crates = this.crates.filter((c) => !c.dead);
   }
 
   handleKeys() {
@@ -395,21 +419,23 @@ class Game {
       if (input.wasPressed('KeyP')) {
         this.state = 'paused';
         this.sound.stopBassLoop();
+        this.sound.stopEngine();
       }
       if (input.wasPressed('KeyR')) this.startGame();
     } else if (this.state === 'paused') {
       if (input.wasPressed('KeyP')) {
         this.state = 'playing';
         this.sound.startBassLoop();
+        this.sound.startEngine();
       }
       if (input.wasPressed('KeyR')) this.startGame();
     } else if (this.state === 'gameover') {
-      if (input.wasPressed('KeyR')) this.startGame();
+      if (input.wasPressed('KeyR') || input.wasPressed('Enter')) this.startGame();
     }
     this.prevMouseDown = this.input.mouse.down;
   }
 
-  update(dt, renderer) {
+  update(dt) {
     if (!this.shotMode) this.handleKeys();
     if (this.announcement) {
       this.announcement.timer -= dt;
@@ -417,14 +443,13 @@ class Game {
     }
     if (this.damageFlash > 0) this.damageFlash = Math.max(0, this.damageFlash - dt * 1.5);
     if (this.shake > 0) this.shake = Math.max(0, this.shake - dt * 1.9);
-    if (this.muzzle > 0) this.muzzle -= dt;
     for (const t of this.texts) {
       t.life += dt;
-      t.y += dt * 2.4;
+      t.y += dt * 2.2;
     }
     this.texts = this.texts.filter((t) => t.life < t.maxLife);
 
-    if (this.state === 'playing') this.updatePlaying(dt, renderer);
+    if (this.state === 'playing') this.updatePlaying(dt);
     else if (this.state === 'title' || this.state === 'gameover') this.updateAmbient(dt);
   }
 }
@@ -450,7 +475,7 @@ function frame(now) {
   last = now;
   if (game.shotMode) dt = 0.004;
   game.time += dt;
-  game.update(dt, renderer);
+  game.update(dt);
   renderer.render(game, dt);
   game.input.endFrame();
   if (game.shotMode) {
