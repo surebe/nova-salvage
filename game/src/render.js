@@ -1,6 +1,7 @@
 // NOVA SALVAGE — render.js
 // Everything the eye sees: the collapsing starfield, the skiff and the
-// enemies (all code-drawn, no image assets), the particles, and the HUD —
+// enemies (painted sprites, one shared style for the whole game), the
+// particles, and the HUD —
 // SCORE big at top centre, WAVE top left, LIVES as hearts top right, the
 // multiplier under the score, the boss bar, and the title / pause /
 // game-over screens. The HUD is drawn large on purpose: it must still read
@@ -10,6 +11,43 @@ import { CONFIG, PALETTE, VIEW, clamp, mulberry32 } from './config.js';
 
 const FONT = '"Arial Black", "Segoe UI", Arial, sans-serif';
 const FONT_TEXT = '"Segoe UI", Arial, sans-serif';
+
+// Painted sprites: every ship is a rendered 3D model cut out on
+// transparency, one shared style for the whole game. They load from
+// game/sprites/; the code-drawn shapes stay as the fallback until a
+// sprite has loaded, so the first frame never waits on the network.
+const SPRITE_FILES = {
+  player: 'sprites/player.webp',
+  drifter: 'sprites/drifter.webp',
+  dart: 'sprites/dart.webp',
+  weaver: 'sprites/weaver.webp',
+  splitter: 'sprites/splitter.webp',
+  minelayer: 'sprites/minelayer.webp',
+  bulwark: 'sprites/bulwark.webp',
+  core: 'sprites/core.webp',
+  nebula: 'sprites/nebula.jpg',
+};
+const SPRITES = {};
+for (const [name, src] of Object.entries(SPRITE_FILES)) {
+  const img = new Image();
+  img.src = src;
+  SPRITES[name] = img;
+}
+export function spritesReady() {
+  return Object.values(SPRITES).every((img) => img.complete && img.naturalWidth > 0);
+}
+// Draw a sprite centred on the origin, nose up in its own frame, rotated
+// so the nose points along `angle` (canvas angle, 0 = +x).
+function drawSpriteImg(ctx, name, angle, height) {
+  const img = SPRITES[name];
+  if (!img || !img.complete || !img.naturalWidth) return false;
+  const w = (height * img.naturalWidth) / img.naturalHeight;
+  ctx.save();
+  ctx.rotate(angle + Math.PI / 2);
+  ctx.drawImage(img, -w / 2, -height / 2, w, height);
+  ctx.restore();
+  return true;
+}
 
 // --- background -----------------------------------------------------------
 
@@ -64,7 +102,13 @@ export function createStarfield(seed = 1337) {
 }
 
 function drawBackground(ctx, game) {
-  ctx.drawImage(game.starfield.backdrop, 0, 0);
+  // The painted nebula replaces the code-drawn gradient once it has
+  // loaded; the twinkling stars still play on top of it.
+  if (SPRITES.nebula.complete && SPRITES.nebula.naturalWidth) {
+    ctx.drawImage(SPRITES.nebula, 0, 0, VIEW.width, VIEW.height);
+  } else {
+    ctx.drawImage(game.starfield.backdrop, 0, 0);
+  }
   for (const star of game.starfield.stars) {
     const twinkle = 0.45 + 0.55 * Math.abs(Math.sin(game.time * star.speed + star.phase));
     ctx.globalAlpha = twinkle;
@@ -85,41 +129,48 @@ function drawBackground(ctx, game) {
 function drawPlayer(ctx, player, time) {
   ctx.save();
   ctx.translate(player.x, player.y);
-  ctx.rotate(player.angle);
-  // Engine flame, flickering with thrust.
+  // Engine flame, flickering with thrust, at the rear under the ship.
   const flame = 14 + Math.sin(time * 40) * 4 + (player.thrust ? 8 : 0);
-  const flameGradient = ctx.createLinearGradient(-14, 0, -14 - flame, 0);
+  ctx.save();
+  ctx.rotate(player.angle + Math.PI / 2);
+  const flameGradient = ctx.createLinearGradient(0, 30, 0, 30 + flame);
   flameGradient.addColorStop(0, 'rgba(255, 190, 80, 0.95)');
   flameGradient.addColorStop(1, 'rgba(255, 80, 40, 0)');
   ctx.fillStyle = flameGradient;
   ctx.beginPath();
-  ctx.moveTo(-12, -5);
-  ctx.lineTo(-14 - flame, 0);
-  ctx.lineTo(-12, 5);
+  ctx.moveTo(-5, 30);
+  ctx.lineTo(0, 30 + flame);
+  ctx.lineTo(5, 30);
   ctx.closePath();
   ctx.fill();
-  // Hull: a swept salvage skiff.
-  ctx.fillStyle = PALETTE.player;
-  ctx.beginPath();
-  ctx.moveTo(20, 0);
-  ctx.lineTo(-10, -13);
-  ctx.lineTo(-16, -6);
-  ctx.lineTo(-16, 6);
-  ctx.lineTo(-10, 13);
-  ctx.closePath();
-  ctx.fill();
-  ctx.fillStyle = PALETTE.playerDark;
-  ctx.beginPath();
-  ctx.moveTo(20, 0);
-  ctx.lineTo(-10, -13);
-  ctx.lineTo(-4, 0);
-  ctx.closePath();
-  ctx.fill();
-  // Cockpit glow.
-  ctx.fillStyle = '#eafff5';
-  ctx.beginPath();
-  ctx.arc(6, 0, 4.5, 0, Math.PI * 2);
-  ctx.fill();
+  ctx.restore();
+  // The painted salvage skiff; the code-drawn hull stays as the fallback
+  // until the sprite has loaded.
+  if (!drawSpriteImg(ctx, 'player', player.angle, 72)) {
+    ctx.save();
+    ctx.rotate(player.angle);
+    ctx.fillStyle = PALETTE.player;
+    ctx.beginPath();
+    ctx.moveTo(20, 0);
+    ctx.lineTo(-10, -13);
+    ctx.lineTo(-16, -6);
+    ctx.lineTo(-16, 6);
+    ctx.lineTo(-10, 13);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = PALETTE.playerDark;
+    ctx.beginPath();
+    ctx.moveTo(20, 0);
+    ctx.lineTo(-10, -13);
+    ctx.lineTo(-4, 0);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = '#eafff5';
+    ctx.beginPath();
+    ctx.arc(6, 0, 4.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
   ctx.restore();
   // Shield ring while invulnerable: blink so the player knows they are safe.
   if (player.invulnerable > 0 && Math.floor(time * 10) % 2 === 0) {
@@ -134,6 +185,8 @@ function drawPlayer(ctx, player, time) {
 function drawDrifter(ctx, e) {
   ctx.save();
   ctx.translate(e.x, e.y);
+  // Painted diamond hunter (minis use the same sprite, smaller).
+  if (drawSpriteImg(ctx, 'drifter', e.t * 0.8, e.radius * 2.8)) { ctx.restore(); return; }
   ctx.rotate(e.t * 0.8);
   ctx.fillStyle = e.flash > 0 ? '#ffffff' : e.color;
   ctx.beginPath();
@@ -159,6 +212,21 @@ function drawDart(ctx, e) {
   ctx.translate(e.x, e.y);
   ctx.rotate(e.angle);
   const telegraphing = e.state === 'telegraph';
+  // Painted needle; the telegraph aim line still draws over it.
+  if (drawSpriteImg(ctx, 'dart', 0, e.radius * 3.4)) {
+    if (telegraphing) {
+      ctx.strokeStyle = 'rgba(255, 77, 109, 0.55)';
+      ctx.lineWidth = 2;
+      ctx.setLineDash([8, 8]);
+      ctx.beginPath();
+      ctx.moveTo(e.radius, 0);
+      ctx.lineTo(140, 0);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+    ctx.restore();
+    return;
+  }
   ctx.fillStyle = telegraphing && Math.floor(e.t * 20) % 2 === 0 ? '#ffffff' : e.color;
   ctx.beginPath();
   ctx.moveTo(e.radius + 10, 0);
@@ -184,6 +252,8 @@ function drawDart(ctx, e) {
 function drawWeaver(ctx, e) {
   ctx.save();
   ctx.translate(e.x, e.y);
+  // Painted butterfly-wing hunter.
+  if (drawSpriteImg(ctx, 'weaver', e.angle, e.radius * 2.8)) { ctx.restore(); return; }
   ctx.rotate(e.angle);
   ctx.fillStyle = e.flash > 0 ? '#ffffff' : e.color;
   // Tail segments trail the head in a sine.
@@ -209,6 +279,8 @@ function drawWeaver(ctx, e) {
 function drawSplitter(ctx, e) {
   ctx.save();
   ctx.translate(e.x, e.y);
+  // Painted armoured hexagon.
+  if (drawSpriteImg(ctx, 'splitter', e.t * 0.5, e.radius * 2.4)) { ctx.restore(); return; }
   ctx.rotate(e.t * 0.5);
   ctx.fillStyle = e.flash > 0 ? '#ffffff' : e.color;
   ctx.beginPath();
@@ -238,6 +310,8 @@ function drawSplitter(ctx, e) {
 function drawMinelayer(ctx, e) {
   ctx.save();
   ctx.translate(e.x, e.y);
+  // Painted amber mine-layer, bay full of mines.
+  if (drawSpriteImg(ctx, 'minelayer', e.t * 0.4, e.radius * 2.6)) { ctx.restore(); return; }
   ctx.rotate(e.t * 0.4);
   ctx.fillStyle = e.flash > 0 ? '#ffffff' : e.color;
   ctx.fillRect(-e.radius * 0.8, -e.radius * 0.8, e.radius * 1.6, e.radius * 1.6);
@@ -269,21 +343,24 @@ function drawBulwark(ctx, e, time) {
     ctx.fill();
   }
   ctx.rotate(-time * 0.6);
-  // Armoured hull.
-  ctx.fillStyle = e.flash > 0 ? '#ffffff' : '#3d0a14';
-  ctx.beginPath();
-  for (let i = 0; i < 6; i += 1) {
-    const angle = (i / 6) * Math.PI * 2;
-    const px = Math.cos(angle) * e.radius;
-    const py = Math.sin(angle) * e.radius;
-    if (i === 0) ctx.moveTo(px, py);
-    else ctx.lineTo(px, py);
+  // Armoured hull: the painted warship, slowly turning; the code-drawn
+  // hexagon stays as the fallback until the sprite has loaded.
+  if (!drawSpriteImg(ctx, 'bulwark', time * 0.15, e.radius * 2.2)) {
+    ctx.fillStyle = e.flash > 0 ? '#ffffff' : '#3d0a14';
+    ctx.beginPath();
+    for (let i = 0; i < 6; i += 1) {
+      const angle = (i / 6) * Math.PI * 2;
+      const px = Math.cos(angle) * e.radius;
+      const py = Math.sin(angle) * e.radius;
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = e.color;
+    ctx.lineWidth = 3;
+    ctx.stroke();
   }
-  ctx.closePath();
-  ctx.fill();
-  ctx.strokeStyle = e.color;
-  ctx.lineWidth = 3;
-  ctx.stroke();
   // Molten core: the weak point.
   const pulse = 12 + Math.sin(time * 5) * 3;
   ctx.fillStyle = '#ffd94a';
@@ -323,26 +400,29 @@ function drawCore(ctx, core) {
   const r = core.radius * pulse;
   ctx.save();
   ctx.translate(core.x, core.y);
-  ctx.rotate(core.t * 1.5);
-  ctx.shadowColor = PALETTE.coreCyan;
-  ctx.shadowBlur = 16;
-  ctx.fillStyle = PALETTE.coreCyan;
-  ctx.beginPath();
-  ctx.moveTo(0, -r);
-  ctx.lineTo(r * 0.75, 0);
-  ctx.lineTo(0, r);
-  ctx.lineTo(-r * 0.75, 0);
-  ctx.closePath();
-  ctx.fill();
-  ctx.shadowBlur = 0;
-  ctx.fillStyle = '#ffffff';
-  ctx.beginPath();
-  ctx.moveTo(0, -r * 0.45);
-  ctx.lineTo(r * 0.35, 0);
-  ctx.lineTo(0, r * 0.45);
-  ctx.lineTo(-r * 0.35, 0);
-  ctx.closePath();
-  ctx.fill();
+  // Painted nova crystal; the code-drawn diamond stays as the fallback.
+  if (!drawSpriteImg(ctx, 'core', core.t * 1.5, r * 2.8)) {
+    ctx.rotate(core.t * 1.5);
+    ctx.shadowColor = PALETTE.coreCyan;
+    ctx.shadowBlur = 16;
+    ctx.fillStyle = PALETTE.coreCyan;
+    ctx.beginPath();
+    ctx.moveTo(0, -r);
+    ctx.lineTo(r * 0.75, 0);
+    ctx.lineTo(0, r);
+    ctx.lineTo(-r * 0.75, 0);
+    ctx.closePath();
+    ctx.fill();
+    ctx.shadowBlur = 0;
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.moveTo(0, -r * 0.45);
+    ctx.lineTo(r * 0.35, 0);
+    ctx.lineTo(0, r * 0.45);
+    ctx.lineTo(-r * 0.35, 0);
+    ctx.closePath();
+    ctx.fill();
+  }
   ctx.restore();
   // A core about to expire blinks so the player hurries.
   if (core.life < 3 && Math.floor(core.t * 6) % 2 === 0) {

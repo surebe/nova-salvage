@@ -13,7 +13,7 @@ import {
   updateMine, updateParticle, updatePlayer,
 } from './entities.js';
 import { WaveDirector } from './waves.js';
-import { createStarfield, drawGame } from './render.js';
+import { createStarfield, drawGame, spritesReady } from './render.js';
 import { stageShotScene } from './shots.js';
 
 const BEST_KEY = 'nova-salvage-best';
@@ -444,7 +444,9 @@ class NovaSalvage {
       // clock stays put so blinking cues (PRESS R, CLICK TO LAUNCH) are
       // always in their visible phase in the captured frame.
       this.shotFrames += 1;
-      if (this.shotFrames >= 3) window.__shotReady = true;
+      // Screenshots wait for the painted sprites (or 30 frames, so a
+      // failed load can never hang the capture).
+      if (this.shotFrames >= 3 && (spritesReady() || this.shotFrames >= 30)) window.__shotReady = true;
     } else {
       this.update(dt);
     }
