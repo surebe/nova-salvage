@@ -202,7 +202,15 @@ const SPRITE_DIMS = {
   'rival-green': { w: 2.3, a: 352 / 512 },
   'rival-white': { w: 2.3, a: 345 / 512 },
   'rival-black': { w: 2.25, a: 419 / 512 },
+  tree: { w: 3.4, a: 674 / 440 },
 };
+
+// The festoon parabola: strings anchored at y 9.4 on the building
+// lines, sagging to 7.6 at mid-street. Shared by the wire mesh in
+// drawFurniture and the bulb glows in collectGlows.
+function festoonY(t) {
+  return 9.4 - 1.8 * (1 - Math.pow(2 * t - 1, 2));
+}
 
 const MAX_PARTICLES = 2600;
 const MAX_GLOWS = 460;
@@ -263,11 +271,12 @@ export class Renderer {
     this.skylineTexture = loadTexture(gl, './tex/skyline.jpg', onTex);
     this.roadTexture = loadTextureRepeat(gl, './tex/road.jpg', onTex);
     this.glowTexture = makeGlowTexture(gl);
-    this.pendingTextures += 3 + RIVAL_TYPES.length;
+    this.pendingTextures += 4 + RIVAL_TYPES.length;
     this.spriteTextures = {
       player: loadTexture(gl, './sprites/hero.webp', onTex),
       truck: loadTexture(gl, './sprites/truck.webp', onTex),
       coin: loadTexture(gl, './sprites/coin.webp', onTex),
+      tree: loadTexture(gl, './sprites/tree.webp', onTex),
     };
     for (const rival of RIVAL_TYPES) {
       this.spriteTextures[`rival-${rival.id}`] = loadTexture(gl, `./sprites/${rival.id}.webp`, onTex);
@@ -378,6 +387,7 @@ export class Renderer {
     this.drawFurniture(game);
     this.drawMeshes(game);
     this.drawCars(game);
+    this.drawTrees(game);
     this.drawCoins(game);
     this.drawDecals(game);
     this.drawGlows(game);
@@ -560,6 +570,28 @@ export class Renderer {
         this.lampPositions.push({ x: poleX - side * 1.75, y: 5.55, z });
       }
     }
+    // Festoon wires: dark cords strung across the street every 36
+    // units, sagging in the middle; the bulbs ride in the glow pass on
+    // the same parabola (festoonY).
+    const fSpacing = 36;
+    const fBase = game.distance % fSpacing;
+    for (let k = 0; k < 8; k += 1) {
+      const z = 10 + fBase - k * fSpacing;
+      const SEG = 12;
+      for (let i = 0; i < SEG; i += 1) {
+        const t1 = i / SEG;
+        const t2 = (i + 1) / SEG;
+        const x1 = -12.6 + 25.2 * t1;
+        const x2 = -12.6 + 25.2 * t2;
+        const y1 = festoonY(t1);
+        const y2 = festoonY(t2);
+        const mx = (x1 + x2) / 2;
+        const my = (y1 + y2) / 2;
+        const len = Math.hypot(x2 - x1, y2 - y1);
+        const rz = Math.atan2(y2 - y1, x2 - x1);
+        b.box(place(mx, my, z, 0, 0, rz, len, 0.035, 0.035), [0.02, 0.02, 0.035]);
+      }
+    }
     void I;
     const count = b.buildInto(gl, this.furnitureBuffer);
     const u = this.meshUniforms();
@@ -718,6 +750,20 @@ export class Renderer {
     }
   }
 
+  // The street trees: the painted light-wrapped tree on billboards
+  // along both sidewalks, offset half a spacing from the lamp poles so
+  // trees and lamps alternate down the avenue.
+  drawTrees(game) {
+    const spacing = 24;
+    const base = (game.distance + 12) % spacing;
+    for (let k = 0; k < 11; k += 1) {
+      const z = 14 + base - k * spacing;
+      for (const side of [-1, 1]) {
+        this.drawSpriteQuad({ tex: 'tree', x: side * 11.2, z, yaw: 0, roll: 0, flash: 0 });
+      }
+    }
+  }
+
   // The vehicles: painted rear-view sprites on road-standing billboards.
   // Each car still publishes the renderMatrix the glow and decal passes
   // read (tail-light positions, reflection streaks), so the light rig
@@ -873,6 +919,19 @@ export class Renderer {
     for (const coin of game.coins) {
       const pulse = 0.55 + Math.sin(coin.t * 3.4) * 0.05;
       this.addGlow(glows, coin.x, 1.05 + Math.sin(coin.t * 2.6) * 0.13, coin.z, pulse, [1.0, 0.88, 0.55], 0.14);
+    }
+    // Festoon bulbs hanging off the cross-street wires (same spacing
+    // and parabola as the wire mesh in drawFurniture).
+    const bulbColours = [[1.0, 0.75, 0.35], [1.0, 0.35, 0.75], [0.35, 0.85, 1.0], [0.45, 1.0, 0.55]];
+    const fSpacing = 36;
+    const fBase = game.distance % fSpacing;
+    for (let k = 0; k < 8; k += 1) {
+      const z = 10 + fBase - k * fSpacing;
+      if (z < -235) continue;
+      for (let i = 0; i <= 12; i += 1) {
+        const t = i / 12;
+        this.addGlow(glows, -12.6 + 25.2 * t, festoonY(t) - 0.3, z, 1.25, bulbColours[i % 4], 0.8);
+      }
     }
     for (const flash of game.flashes) {
       const k = flash.t / flash.maxT;
