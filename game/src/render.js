@@ -202,7 +202,6 @@ const SPRITE_DIMS = {
   'rival-green': { w: 2.3, a: 352 / 512 },
   'rival-white': { w: 2.3, a: 345 / 512 },
   'rival-black': { w: 2.25, a: 419 / 512 },
-  tree: { w: 3.4, a: 674 / 440 },
 };
 
 // The festoon parabola: strings anchored at y 9.4 on the building
@@ -271,12 +270,11 @@ export class Renderer {
     this.skylineTexture = loadTexture(gl, './tex/skyline.jpg', onTex);
     this.roadTexture = loadTextureRepeat(gl, './tex/road.jpg', onTex);
     this.glowTexture = makeGlowTexture(gl);
-    this.pendingTextures += 4 + RIVAL_TYPES.length;
+    this.pendingTextures += 3 + RIVAL_TYPES.length;
     this.spriteTextures = {
       player: loadTexture(gl, './sprites/hero.webp', onTex),
       truck: loadTexture(gl, './sprites/truck.webp', onTex),
       coin: loadTexture(gl, './sprites/coin.webp', onTex),
-      tree: loadTexture(gl, './sprites/tree.webp', onTex),
     };
     for (const rival of RIVAL_TYPES) {
       this.spriteTextures[`rival-${rival.id}`] = loadTexture(gl, `./sprites/${rival.id}.webp`, onTex);
@@ -387,7 +385,6 @@ export class Renderer {
     this.drawFurniture(game);
     this.drawMeshes(game);
     this.drawCars(game);
-    this.drawTrees(game);
     this.drawCoins(game);
     this.drawDecals(game);
     this.drawGlows(game);
@@ -747,22 +744,6 @@ export class Renderer {
       }
       gl.bufferData(gl.ARRAY_BUFFER, data, gl.DYNAMIC_DRAW);
       gl.drawArrays(gl.TRIANGLES, 0, 6);
-    }
-  }
-
-  // The street trees: the painted light-wrapped tree on billboards
-  // along both sidewalks, one every 4 units alternating sides (so a
-  // tree stands every 8 units on each side) — an even rhythm down the
-  // whole avenue instead of a cluster in one spot.
-  drawTrees(game) {
-    const spacing = 4;
-    const shifted = game.distance + 12;
-    const base = shifted % spacing;
-    const cycle = Math.floor(shifted / spacing);
-    for (let k = 0; k < 66; k += 1) {
-      const z = 14 + base - k * spacing;
-      const side = ((k + cycle) % 2 === 0) ? -1 : 1;
-      this.drawSpriteQuad({ tex: 'tree', x: side * 11.2, z, yaw: 0, roll: 0, flash: 0 });
     }
   }
 
