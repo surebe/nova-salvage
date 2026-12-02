@@ -563,7 +563,7 @@ export class Renderer {
         const poleX = side * 9.9;
         b.box(place(poleX, 2.9, z, 0, 0, 0, 0.17, 5.8, 0.17), [0.04, 0.045, 0.07]);
         b.box(place(poleX - side * 0.85, 5.72, z, 0, 0, 0, 1.9, 0.13, 0.13), [0.04, 0.045, 0.07]);
-        b.box(place(poleX - side * 1.75, 5.62, z, 0, 0, 0, 0.72, 0.10, 0.30), [0.35, 0.22, 0.06], [1.9, 1.05, 0.30]);
+        b.box(place(poleX - side * 1.75, 5.62, z, 0, 0, 0, 0.72, 0.10, 0.30), [0.35, 0.22, 0.06], [2.7, 1.55, 0.45]);
         this.lampPositions.push({ x: poleX - side * 1.75, y: 5.55, z });
       }
     }
@@ -639,7 +639,7 @@ export class Renderer {
     // The headlight pool: a cool light a few units ahead of the hero car.
     const p = game.player;
     gl.uniform3fv(u.uLampPos, [p.x, 1.1, -7.5]);
-    gl.uniform1f(u.uLampStrength, game.state === 'gameover' ? 0 : 2.6);
+    gl.uniform1f(u.uLampStrength, game.state === 'gameover' ? 0 : 3.4);
     gl.uniform3fv(u.uFogColor, PALETTE.fog);
     gl.uniform1f(u.uFogNear, 48);
     gl.uniform1f(u.uFogFar, 205);
@@ -869,7 +869,7 @@ export class Renderer {
     // Streetlight halos.
     for (const lamp of this.lampPositions) {
       if (lamp.z < -230) continue;
-      this.addGlow(glows, lamp.x, lamp.y, lamp.z, 6.5, [1.0, 0.66, 0.28], 0.42);
+      this.addGlow(glows, lamp.x, lamp.y, lamp.z, 7.5, [1.0, 0.66, 0.28], 0.62);
     }
     // The hero's lights: tail bar behind, headlights ahead.
     if (player.renderMatrix) {
@@ -913,7 +913,7 @@ export class Renderer {
       if (z < -235) continue;
       for (let i = 0; i <= 12; i += 1) {
         const t = i / 12;
-        this.addGlow(glows, -12.6 + 25.2 * t, festoonY(t) - 0.3, z, 1.25, bulbColours[i % 4], 0.8);
+        this.addGlow(glows, -12.6 + 25.2 * t, festoonY(t) - 0.3, z, 1.55, bulbColours[i % 4], 0.95);
       }
     }
     for (const flash of game.flashes) {
@@ -966,7 +966,7 @@ export class Renderer {
     const add = (x, z, w, len, colour, alpha) => decals.push({ x, z, w, len, colour, alpha });
     for (const lamp of this.lampPositions) {
       if (lamp.z < -225) continue;
-      add(lamp.x, lamp.z + 2.5, 2.4, 13, [1.0, 0.62, 0.25], 0.13);
+      add(lamp.x, lamp.z + 2.5, 2.4, 13, [1.0, 0.62, 0.25], 0.20);
     }
     const player = game.player;
     if (player.renderMatrix && game.state !== 'gameover') {
