@@ -537,20 +537,21 @@ export class Renderer {
         b.box(place(x, 0.035, z, 0, 0, 0, 0.15, 0.025, 3.1), [0.62, 0.66, 0.75], [0.05, 0.05, 0.06]);
       }
     }
-    // Streetlights: poles every 24 units, alternating sides, their heads
-    // hanging over the road. Positions are shared with the glow pass.
+    // Streetlights: poles every 24 units on BOTH sides of the road, so
+    // twin rows of lamps run ahead into the distance like the reference
+    // avenue. Positions are shared with the glow pass.
     this.lampPositions = [];
     const spacing = 24;
     const base = game.distance % spacing;
-    const cycle = Math.floor(game.distance / spacing);
     for (let k = 0; k < 12; k += 1) {
       const z = 14 + base - k * spacing;
-      const side = ((k + cycle) % 2 === 0) ? -1 : 1;
-      const poleX = side * 9.9;
-      b.box(place(poleX, 2.9, z, 0, 0, 0, 0.17, 5.8, 0.17), [0.04, 0.045, 0.07]);
-      b.box(place(poleX - side * 0.85, 5.72, z, 0, 0, 0, 1.9, 0.13, 0.13), [0.04, 0.045, 0.07]);
-      b.box(place(poleX - side * 1.75, 5.62, z, 0, 0, 0, 0.72, 0.10, 0.30), [0.35, 0.22, 0.06], [1.9, 1.05, 0.30]);
-      this.lampPositions.push({ x: poleX - side * 1.75, y: 5.55, z });
+      for (const side of [-1, 1]) {
+        const poleX = side * 9.9;
+        b.box(place(poleX, 2.9, z, 0, 0, 0, 0.17, 5.8, 0.17), [0.04, 0.045, 0.07]);
+        b.box(place(poleX - side * 0.85, 5.72, z, 0, 0, 0, 1.9, 0.13, 0.13), [0.04, 0.045, 0.07]);
+        b.box(place(poleX - side * 1.75, 5.62, z, 0, 0, 0, 0.72, 0.10, 0.30), [0.35, 0.22, 0.06], [1.9, 1.05, 0.30]);
+        this.lampPositions.push({ x: poleX - side * 1.75, y: 5.55, z });
+      }
     }
     void I;
     const count = b.buildInto(gl, this.furnitureBuffer);
