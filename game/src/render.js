@@ -419,13 +419,20 @@ export class Renderer {
     gl.uniform1i(u.uTex, 0);
     gl.uniform2f(u.uUvShift, 0, 0);
     gl.uniform2f(u.uUvScale, 1, 1);
-    // Sky gradient: reuse the skyline texture's top rows stretched tall
-    // and darkened — it reads as night haze above the towers.
+    // Sky gradient: reuse the skyline texture stretched tall and
+    // darkened — it reads as night haze above the towers. It samples
+    // only a moon-free side band of the texture: the city quad below
+    // draws the whole texture, and sampling it whole here too would
+    // paint the moon twice.
     gl.bindTexture(gl.TEXTURE_2D, this.skylineTexture);
+    gl.uniform2f(u.uUvShift, 0.02, 0);
+    gl.uniform2f(u.uUvScale, 0.30, 1);
     const skyModel = mat4Compose(this.camPos[0] * 0.92, 120, -330, 0, 0, 0, 900, 300, 1);
     gl.uniformMatrix4fv(u.uMvp, false, mat4Multiply(this.viewProj, skyModel));
     gl.uniform4fv(u.uTint, [0.55, 0.55, 0.75, 1]);
     gl.drawArrays(gl.TRIANGLES, 0, 6);
+    gl.uniform2f(u.uUvShift, 0, 0);
+    gl.uniform2f(u.uUvScale, 1, 1);
     const cityModel = mat4Compose(this.camPos[0] * 0.88, 52, -300, 0, 0, 0, 780, 150, 1);
     gl.uniformMatrix4fv(u.uMvp, false, mat4Multiply(this.viewProj, cityModel));
     gl.uniform4fv(u.uTint, [0.92, 0.90, 1.05, 1]);
