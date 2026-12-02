@@ -267,12 +267,13 @@ export class Renderer {
     // the whole set so a staged frame never catches a placeholder.
     this.pendingTextures = 0;
     const onTex = () => { this.pendingTextures -= 1; };
-    this.pendingTextures += 5;
+    this.pendingTextures += 6;
     this.facadeTextures = [
       loadTexture(gl, './tex/facade-a.jpg', onTex),
       loadTexture(gl, './tex/facade-b.jpg', onTex),
     ];
     this.shopsTexture = loadTexture(gl, './tex/shops.jpg', onTex);
+    this.adTexture = loadTexture(gl, './tex/ad.jpg', onTex);
     this.skylineTexture = loadTexture(gl, './tex/skyline.jpg', onTex);
     this.roadTexture = loadTextureRepeat(gl, './tex/road.jpg', onTex);
     this.glowTexture = makeGlowTexture(gl);
@@ -300,23 +301,30 @@ export class Renderer {
     // their z through the city span as the distance scrolls.
     const rng = mulberry32(1977);
     this.buildings = [];
+    const adTints = [[1.3, 1.3, 1.3], [1.35, 0.95, 1.15], [0.95, 1.2, 1.35]];
     for (const side of [-1, 1]) {
       let z = 26;
       while (z > -CITY_SPAN + 26) {
         const depth = 13 + rng() * 8;
         const height = 17 + rng() * 36;
         z -= depth / 2;
+        // The slot after this building is narrow (1.2–2.6) and always
+        // filled by an ad pillar, so the street front never shows an
+        // empty dark gap.
+        const gapAfter = 1.2 + rng() * 1.4;
         this.buildings.push({
           side,
           zBase: z + CITY_SPAN / 2,
           depth,
           height,
-          front: 13.5 + rng() * 5.5,
+          front: 13.5 + rng() * 2.0,
           tex: rng() < 0.55 ? 0 : 1,
           shop: Math.floor(rng() * 3),
           tint: 0.62 + rng() * 0.45,
+          gapAfter,
+          adTint: adTints[Math.floor(rng() * 3)],
         });
-        z -= depth / 2 + 1.5 + rng() * 5;
+        z -= depth / 2 + gapAfter;
       }
     }
 
@@ -516,6 +524,28 @@ export class Renderer {
         1,
       ]);
       gl.drawArrays(gl.TRIANGLES, 0, 6);
+      // The narrow slot after this building carries a neon ad pillar,
+      // so no empty dark gap ever shows between the fronts.
+      if (b.gapAfter > 0.9) {
+        gl.bindTexture(gl.TEXTURE_2D, this.adTexture);
+        gl.uniform2f(u.uUvScale, 1, -1);
+        gl.uniform2f(u.uUvShift, 0, 1);
+        const gapZ = z - b.depth / 2 - b.gapAfter / 2;
+        const adModel = mat4Compose(
+          b.side * (b.front + 0.55), 2.85, gapZ,
+          0, rotY(b), 0,
+          b.gapAfter + 0.3, 5.7, 1,
+        );
+        gl.uniformMatrix4fv(u.uMvp, false, mat4Multiply(this.viewProj, adModel));
+        const at = b.adTint;
+        gl.uniform4fv(u.uTint, [
+          Math.min(at[0] * bt, 1.45),
+          Math.min(at[1] * bt, 1.45),
+          Math.min(at[2] * bt, 1.45),
+          1,
+        ]);
+        gl.drawArrays(gl.TRIANGLES, 0, 6);
+      }
       // Upper floors: the photo facade.
       const upH = b.height - bandH;
       if (upH < 0.5) continue;
