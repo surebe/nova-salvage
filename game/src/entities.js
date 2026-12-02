@@ -86,10 +86,11 @@ export function updateCrate(crate, dt, game) {
 }
 
 // ---- particles -------------------------------------------------------------
-// One pool, four flavours told apart by `flavour`: spray (pale blue-white,
+// One pool, five flavours told apart by `flavour`: spray (pale blue-white,
 // thrown back and up off tyres, fades fast), spark (orange, ballistic,
-// for crashes and near-miss scrapes), smoke (grey, slow rise, the wreck)
-// and sparkle (gold, the coin pickup burst).
+// for crashes and near-miss scrapes), smoke (grey, slow rise, the wreck),
+// sparkle (gold, the coin pickup burst) and fruit (fat coloured discs in
+// fruit colours, thrown up off a smashed fruit stall, bouncing as they land).
 
 export function spawnParticles(game, flavour, x, y, z, count, opts = {}) {
   const colours = {
@@ -98,19 +99,32 @@ export function spawnParticles(game, flavour, x, y, z, count, opts = {}) {
     smoke: [0.32, 0.32, 0.38],
     sparkle: [1.0, 0.82, 0.3],
   };
+  const fruitColours = [
+    [1.0, 0.55, 0.1], [0.95, 0.15, 0.2], [0.35, 0.85, 0.25],
+    [1.0, 0.85, 0.2], [0.6, 0.3, 0.9],
+  ];
   for (let i = 0; i < count; i += 1) {
     const r = game.rng;
     let vx = 0; let vy = 0; let vz = 0; let life = 0.5; let size = 1.4; let gravity = 0;
+    let colour = colours[flavour];
     if (flavour === 'spray') {
       vx = (r() - 0.5) * 2.4 + (opts.vx || 0);
       vy = 1.2 + r() * 2.6;
       vz = 5 + r() * 6;
       life = 0.34 + r() * 0.3;
       size = 0.45 + r() * 0.5;
+    } else if (flavour === 'fruit') {
+      vx = (r() - 0.5) * 7 + (opts.vx || 0);
+      vy = 5 + r() * 8;
+      vz = (r() - 0.5) * 9 + (opts.vz || 0);
+      life = 1.0 + r() * 0.7;
+      size = 1.9 + r() * 1.6;
+      gravity = -18;
+      colour = fruitColours[Math.floor(r() * fruitColours.length)];
     } else if (flavour === 'spark') {
-      vx = (r() - 0.5) * 15;
+      vx = (r() - 0.5) * 15 + (opts.vx || 0);
       vy = r() * 9 + 1;
-      vz = (r() - 0.5) * 15 + 4;
+      vz = (r() - 0.5) * 15 + 4 + (opts.vz || 0);
       life = 0.4 + r() * 0.5;
       size = 1.0 + r() * 1.3;
       gravity = -16;
@@ -130,13 +144,22 @@ export function spawnParticles(game, flavour, x, y, z, count, opts = {}) {
     game.particles.push({
       flavour, x, y, z, vx, vy, vz,
       life: 0, maxLife: life, size, gravity,
-      colour: colours[flavour],
+      colour,
     });
   }
   // Keep the pool bounded: the oldest particles die first.
   if (game.particles.length > 2400) {
     game.particles.splice(0, game.particles.length - 2400);
   }
+}
+
+// A smashed fruit stall: the whole display bursts up off the crates and
+// rains back down, bouncing on the wet road. dirX is the sideways push
+// away from the shopfront, toward the road.
+export function spawnFruitBurst(game, x, y, z, dirX) {
+  spawnParticles(game, 'fruit', x, y, z, 42, { vx: dirX * 6 });
+  spawnParticles(game, 'spark', x, y + 0.4, z, 8, { vx: dirX * 4, vz: -6 });
+  game.flashes.push({ x, y: y + 0.8, z, t: 0, maxT: 0.25, scale: 1.8 });
 }
 
 // A crash burst: sparks, smoke, tumbling chunks and a light flash the
@@ -167,6 +190,13 @@ export function updateParticles(game, dt) {
     if (p.y < 0.05 && p.flavour === 'spark') {
       p.y = 0.05;
       p.vy = Math.abs(p.vy) * 0.4;
+    }
+    // Fruit hits the wet asphalt and bounces, losing energy each time.
+    if (p.y < 0.12 && p.flavour === 'fruit') {
+      p.y = 0.12;
+      p.vy = Math.abs(p.vy) * 0.45;
+      p.vx *= 0.7;
+      p.vz *= 0.7;
     }
   }
   game.particles = game.particles.filter((p) => p.life < p.maxLife && p.z < 20);

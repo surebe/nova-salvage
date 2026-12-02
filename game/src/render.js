@@ -89,9 +89,10 @@ attribute vec3 aPos;
 attribute vec2 aUv;
 uniform mat4 uMvp;
 uniform vec2 uUvShift;
+uniform vec2 uUvScale;
 varying vec2 vUv;
 void main() {
-  vUv = aUv + uUvShift;
+  vUv = aUv * uUvScale + uUvShift;
   gl_Position = uMvp * vec4(aPos, 1.0);
 }`;
 
@@ -206,7 +207,9 @@ const SPRITE_DIMS = {
 const MAX_PARTICLES = 2600;
 const MAX_GLOWS = 460;
 const RAIN_DROPS = 650;
-const CITY_SPAN = 276;
+// Shared with main.js, which replays the same building math to collide
+// the player with the shopfronts.
+export const CITY_SPAN = 276;
 
 function quadBufferData() {
   return new Float32Array([
@@ -251,11 +254,12 @@ export class Renderer {
     // the whole set so a staged frame never catches a placeholder.
     this.pendingTextures = 0;
     const onTex = () => { this.pendingTextures -= 1; };
-    this.pendingTextures += 4;
+    this.pendingTextures += 5;
     this.facadeTextures = [
       loadTexture(gl, './tex/facade-a.jpg', onTex),
       loadTexture(gl, './tex/facade-b.jpg', onTex),
     ];
+    this.shopsTexture = loadTexture(gl, './tex/shops.jpg', onTex);
     this.skylineTexture = loadTexture(gl, './tex/skyline.jpg', onTex);
     this.roadTexture = loadTextureRepeat(gl, './tex/road.jpg', onTex);
     this.glowTexture = makeGlowTexture(gl);
@@ -295,6 +299,7 @@ export class Renderer {
           height,
           front: 13.5 + rng() * 5.5,
           tex: rng() < 0.55 ? 0 : 1,
+          shop: Math.floor(rng() * 3),
           tint: 0.62 + rng() * 0.45,
         });
         z -= depth / 2 + 1.5 + rng() * 5;
@@ -385,6 +390,7 @@ export class Renderer {
       aUv: gl.getAttribLocation(program, 'aUv'),
       uMvp: gl.getUniformLocation(program, 'uMvp'),
       uUvShift: gl.getUniformLocation(program, 'uUvShift'),
+      uUvScale: gl.getUniformLocation(program, 'uUvScale'),
       uTex: gl.getUniformLocation(program, 'uTex'),
       uTint: gl.getUniformLocation(program, 'uTint'),
     };
@@ -410,6 +416,7 @@ export class Renderer {
     gl.activeTexture(gl.TEXTURE0);
     gl.uniform1i(u.uTex, 0);
     gl.uniform2f(u.uUvShift, 0, 0);
+    gl.uniform2f(u.uUvScale, 1, 1);
     // Sky gradient: reuse the skyline texture's top rows stretched tall
     // and darkened — it reads as night haze above the towers.
     gl.bindTexture(gl.TEXTURE_2D, this.skylineTexture);
@@ -436,12 +443,15 @@ export class Renderer {
     gl.uniformMatrix4fv(u.uMvp, false, this.viewProj);
     const shift = (game.distance / 26) % 1;
     gl.uniform2f(u.uUvShift, 0, shift);
+    gl.uniform2f(u.uUvScale, 1, 1);
     gl.uniform4fv(u.uTint, [0.82, 0.84, 0.95, 1]);
     gl.drawArrays(gl.TRIANGLES, 0, 6);
   }
 
-  // Building fronts: one textured quad each, tinted down toward the fog
-  // colour as they recede so the street feels deep.
+  // Building fronts: a street-level band of real shopfronts (phone shop,
+  // clothing store, fresh fruit — one shop per building, cycling) with a
+  // photo facade above it, tinted down toward the fog colour as they
+  // recede so the street feels deep.
   drawBuildings(game) {
     const gl = this.gl;
     const u = this.texUniforms();
@@ -449,15 +459,10 @@ export class Renderer {
     this.bindTexAttribs(u, this.quadBuffer, 20);
     gl.activeTexture(gl.TEXTURE0);
     gl.uniform1i(u.uTex, 0);
-    gl.uniform2f(u.uUvShift, 0, 0);
-    let currentTex = -1;
+    const rotY = (b) => (b.side > 0 ? -Math.PI / 2 : Math.PI / 2);
     for (const b of this.buildings) {
       const z = ((b.zBase + game.distance) % CITY_SPAN) - CITY_SPAN / 2 - 12;
       if (z > 30 || z < -252) continue;
-      if (b.tex !== currentTex) {
-        currentTex = b.tex;
-        gl.bindTexture(gl.TEXTURE_2D, this.facadeTextures[b.tex]);
-      }
       const fogMix = clamp((-z - 30) / 200, 0, 0.72);
       const t = b.tint * (1 - fogMix * 0.55);
       const tint = [
@@ -465,12 +470,42 @@ export class Renderer {
         lerp(t, PALETTE.fog[1] * 2.2, fogMix),
         lerp(t * 1.08, PALETTE.fog[2] * 2.2, fogMix),
       ];
-      const model = mat4Compose(
-        b.side * b.front, b.height / 2 - 0.5, z,
-        0, b.side > 0 ? -Math.PI / 2 : Math.PI / 2, 0,
-        b.depth, b.height, 1,
+      const bandH = Math.min(9.5, b.height * 0.6);
+      // Ground band: one shop from the storefront strip.
+      gl.bindTexture(gl.TEXTURE_2D, this.shopsTexture);
+      // Negative u scale: the building quads run u against the viewing
+      // direction, which would mirror the shop signs — flip the slice.
+      // Negative v scale: textures upload without a Y flip, so v runs
+      // bottom-up against the painting — flip it or the shop signs read
+      // upside down (the same trap the car sprites hit).
+      gl.uniform2f(u.uUvScale, 1 / 3, -1);
+      gl.uniform2f(u.uUvShift, b.shop / 3, 1);
+      const bandModel = mat4Compose(
+        b.side * b.front, bandH / 2 - 0.5, z,
+        0, rotY(b), 0,
+        b.depth, bandH, 1,
       );
-      gl.uniformMatrix4fv(u.uMvp, false, mat4Multiply(this.viewProj, model));
+      gl.uniformMatrix4fv(u.uMvp, false, mat4Multiply(this.viewProj, bandModel));
+      const bt = Math.min(t * 1.22, 1.3);
+      gl.uniform4fv(u.uTint, [
+        lerp(bt, PALETTE.fog[0] * 2.2, fogMix),
+        lerp(bt, PALETTE.fog[1] * 2.2, fogMix),
+        lerp(bt * 1.05, PALETTE.fog[2] * 2.2, fogMix),
+        1,
+      ]);
+      gl.drawArrays(gl.TRIANGLES, 0, 6);
+      // Upper floors: the photo facade.
+      const upH = b.height - bandH;
+      if (upH < 0.5) continue;
+      gl.bindTexture(gl.TEXTURE_2D, this.facadeTextures[b.tex]);
+      gl.uniform2f(u.uUvScale, 1, 1);
+      gl.uniform2f(u.uUvShift, 0, 0);
+      const upModel = mat4Compose(
+        b.side * b.front, bandH + upH / 2 - 0.5, z,
+        0, rotY(b), 0,
+        b.depth, upH, 1,
+      );
+      gl.uniformMatrix4fv(u.uMvp, false, mat4Multiply(this.viewProj, upModel));
       gl.uniform4fv(u.uTint, [tint[0], tint[1], tint[2], 1]);
       gl.drawArrays(gl.TRIANGLES, 0, 6);
     }
@@ -671,6 +706,7 @@ export class Renderer {
     gl.bindTexture(gl.TEXTURE_2D, this.glowTexture);
     gl.uniform1i(u.uTex, 0);
     gl.uniform2f(u.uUvShift, 0, 0);
+    gl.uniform2f(u.uUvScale, 1, 1);
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
     gl.depthMask(false);

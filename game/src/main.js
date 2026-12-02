@@ -13,10 +13,10 @@ import { Input } from './input.js';
 import { SoundEngine } from './audio.js';
 import { StageDirector } from './waves.js';
 import {
-  createCrate, spawnCrash, spawnParticles, updateCoin, updateCrate,
+  createCrate, spawnCrash, spawnFruitBurst, spawnParticles, updateCoin, updateCrate,
   updateParticles, updateRival,
 } from './entities.js';
-import { Renderer } from './render.js';
+import { CITY_SPAN, Renderer } from './render.js';
 import { stageShot } from './shots.js';
 
 const BEST_KEY = 'neon-rush-best';
@@ -258,7 +258,7 @@ class Game {
     const p = this.player;
     const ease = 1 - Math.exp(-dt * 7.5);
     p.vx = lerp(p.vx, this.input.axisX() * CONFIG.steerSpeed, ease);
-    p.x = clamp(p.x + p.vx * dt, -CONFIG.roadHalfWidth + 0.4, CONFIG.roadHalfWidth - 0.4);
+    p.x = clamp(p.x + p.vx * dt, -CONFIG.driveLimit, CONFIG.driveLimit);
     p.steer = lerp(p.steer, clamp(p.vx / CONFIG.steerSpeed, -1, 1), 1 - Math.exp(-dt * 9));
     // Speed: stage cruise plus the W/S trim, cut hard after a crash.
     const trim = this.input.axisY();
@@ -345,6 +345,49 @@ class Game {
     for (const coin of this.coins) {
       if (coin.dead) continue;
       if (Math.abs(coin.z) < 2.4 && Math.abs(coin.x - p.x) < 1.6) this.collectCoin(coin);
+    }
+
+    this.collideBuildings();
+  }
+
+  // Wall hits: the player can steer onto the sidewalk and into the
+  // shopfronts. A fruit shop bursts its whole display up into the air;
+  // any other building throws sparks forward across the car's nose.
+  // A wall hit costs speed and the chain, but never a life — it is a
+  // stunt, not a wreck.
+  collideBuildings() {
+    const p = this.player;
+    if (p.invulnerable > 0) return;
+    const side = Math.sign(p.x);
+    if (side === 0) return;
+    for (const b of renderer.buildings) {
+      if (b.side !== side) continue;
+      const z = ((b.zBase + this.distance) % CITY_SPAN) - CITY_SPAN / 2 - 12;
+      if (z > 30 || z < -252) continue;
+      if (Math.abs(z) > b.depth / 2 + CONFIG.playerHalfLength) continue;
+      const wallX = b.front;
+      if (Math.abs(p.x) + CONFIG.playerHalfWidth < wallX - 0.6) continue;
+      const contactX = side * (wallX - 0.15);
+      const dirX = -side;
+      if (b.shop === 2) {
+        spawnFruitBurst(this, contactX, 1.0, -1.5, dirX);
+        this.addText(contactX, 3.4, -3, 'FRUIT BURST', '#ffb347', 23);
+      } else {
+        spawnParticles(this, 'spark', contactX, 0.9, -1.2, 34, { vz: -9, vx: dirX * 5 });
+        spawnParticles(this, 'smoke', contactX, 1.0, -1.2, 6);
+        this.flashes.push({ x: contactX, y: 1.0, z: -1.2, t: 0, maxT: 0.3, scale: 2.4 });
+        this.addText(contactX, 3.4, -3, 'WALL HIT!', '#ff9a3d', 23);
+      }
+      this.chain = 0;
+      this.multiplier = 1;
+      this.chainTimer = 0;
+      this.speedCut = 0.9;
+      this.shake = Math.max(this.shake, 0.8);
+      p.vx = dirX * 9;
+      p.x = side * (wallX - CONFIG.playerHalfWidth - 0.75);
+      p.invulnerable = 0.9;
+      this.sound.crash();
+      return;
     }
   }
 

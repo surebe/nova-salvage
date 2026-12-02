@@ -9,7 +9,7 @@
 // sparks are still young when the shutter falls.
 
 import { CONFIG, RIVAL_TYPES, stageLength } from './config.js';
-import { createCoin, createCrate, createRival, spawnCrash, spawnParticles } from './entities.js';
+import { createCoin, createCrate, createRival, spawnCrash, spawnFruitBurst, spawnParticles, updateParticles } from './entities.js';
 
 function typeById(id) {
   return RIVAL_TYPES.find((r) => r.id === id);
@@ -79,22 +79,28 @@ export function stageShot(game, name) {
     addCoin(game, 6.1, -30);
     game.addText(0.5, 2.4, -16, '+200', '#ffd94a', 22);
   } else if (name === 'action') {
+    // The fruit-shop wall hit: at distance 140.25 a FRESH FRUIT shopfront
+    // (front 13.7) sits just ahead on the right; the hero is buried in
+    // its display as the fruit bursts up and rains back down. The hero
+    // sits at x 11.0 — close enough to read as the crash, but short of
+    // the live wall collision, which would blink the hero invisible
+    // (post-hit invulnerability) at shutter time.
     baseRun(game, 3, 28900, 7, 2);
-    game.player.x = -1.3;
-    game.player.steer = -0.55;
-    const blue = addRival(game, 'blue', 1.75, -4.5);
-    blue.brake = true;
-    addRival(game, 'yellow', -4.6, -30);
-    addRival(game, 'white', 3.4, -48);
-    addRival(game, 'green', -0.6, -66);
-    addRival(game, 'black', 5.2, -85);
-    addCoin(game, -0.9, -11);
-    addCoin(game, -0.7, -15.6);
-    addCoin(game, -0.4, -20.2);
-    addCoin(game, 0.0, -24.8);
-    spawnParticles(game, 'spark', 0.4, 0.7, -1.5, 10);
-    game.damageFlash = 0.22;
-    game.addText(-1.3, 3.4, -3, 'NEAR MISS +700', '#4de8ff', 23);
+    game.distance = 140.25;
+    game.player.x = 11.0;
+    game.player.steer = 0.5;
+    addRival(game, 'blue', 1.75, -30);
+    addRival(game, 'yellow', -4.6, -48);
+    addRival(game, 'white', 3.4, -66);
+    addRival(game, 'green', -0.6, -85);
+    addCoin(game, 0.5, -24);
+    addCoin(game, 0.8, -28.6);
+    spawnFruitBurst(game, 13.55, 1.0, -6, -1);
+    // Pre-age the burst so the shutter catches the fruit mid-flight,
+    // up in the air and starting to fall, not still inside the crates.
+    for (let k = 0; k < 9; k += 1) updateParticles(game, 0.05);
+    game.damageFlash = 0.15;
+    game.addText(11.5, 3.4, -3, 'FRUIT BURST', '#ffb347', 23);
   } else if (name === 'boss') {
     baseRun(game, 5, 41200, 8, 2);
     game.director.bossStage = true;

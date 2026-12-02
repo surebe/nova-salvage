@@ -27,6 +27,9 @@ export const PALETTE = {
 export const CONFIG = {
   // The road: four lanes on a wet city highway.
   roadHalfWidth: 7.4,
+  // How far the player can steer off the road: up onto the sidewalk and
+  // into the shopfronts, so a wall hit (and its fruit burst) is possible.
+  driveLimit: 13.0,
   laneCenters: [-4.8, -1.6, 1.6, 4.8],
   playerHalfWidth: 1.0,
   playerHalfLength: 2.3,
