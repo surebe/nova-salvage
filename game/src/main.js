@@ -480,7 +480,7 @@ function frame(now) {
   game.input.endFrame();
   if (game.shotMode) {
     shotFrames += 1;
-    if (shotFrames === 14) window.__shotReady = true;
+    if (shotFrames >= 14 && renderer.allTexturesReady()) window.__shotReady = true;
   }
   requestAnimationFrame(frame);
 }

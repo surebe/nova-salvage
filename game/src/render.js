@@ -15,7 +15,7 @@ import {
   mat3Normal, place, transformPoint,
 } from './gl.js';
 import { buildModels } from './models.js';
-import { CONFIG, PALETTE, VIEW, clamp, lerp, mulberry32 } from './config.js';
+import { CONFIG, PALETTE, RIVAL_TYPES, VIEW, clamp, lerp, mulberry32 } from './config.js';
 import { Hud } from './hud.js';
 
 const MESH_VS = `
@@ -154,6 +154,55 @@ void main() {
   gl_FragColor = texture2D(uTex, vUv) * vColor;
 }`;
 
+// The car shader: the vehicles are painted sprites (one rear-view
+// painting per car, cut out) standing on the road as billboards, so this
+// program only has to sample the painting, cut its transparent surround
+// with a hard alpha edge (no blending, so depth stays exact) and fold
+// the scene's fog over it exactly like the mesh shader does.
+const SPRITE_VS = `
+attribute vec3 aPos;
+attribute vec2 aUv;
+uniform mat4 uVp;
+varying vec2 vUv;
+varying vec3 vWorld;
+void main() {
+  vUv = aUv;
+  vWorld = aPos;
+  gl_Position = uVp * vec4(aPos, 1.0);
+}`;
+
+const SPRITE_FS = `
+precision mediump float;
+uniform sampler2D uTex;
+uniform vec4 uTint;
+uniform vec3 uCamPos;
+uniform vec3 uFogColor;
+uniform float uFogNear;
+uniform float uFogFar;
+varying vec2 vUv;
+varying vec3 vWorld;
+void main() {
+  vec4 tex = texture2D(uTex, vUv);
+  if (tex.a < 0.45) discard;
+  vec3 col = tex.rgb * uTint.rgb;
+  float fog = smoothstep(uFogNear, uFogFar, length(uCamPos - vWorld));
+  col = mix(col, uFogColor, fog);
+  gl_FragColor = vec4(col, 1.0);
+}`;
+
+// Billboard size per car: world width, and height as a fraction of that
+// width taken from each painting's own aspect (tall sedans, a taller
+// rig), so every sprite keeps the proportions it was painted with.
+const SPRITE_DIMS = {
+  player: { w: 2.35, a: 352 / 512 },
+  truck: { w: 2.95, a: 1033 / 640 },
+  'rival-yellow': { w: 2.3, a: 344 / 512 },
+  'rival-blue': { w: 2.25, a: 402 / 512 },
+  'rival-green': { w: 2.3, a: 352 / 512 },
+  'rival-white': { w: 2.3, a: 345 / 512 },
+  'rival-black': { w: 2.25, a: 419 / 512 },
+};
+
 const MAX_PARTICLES = 2600;
 const MAX_GLOWS = 460;
 const RAIN_DROPS = 650;
@@ -196,14 +245,29 @@ export class Renderer {
     this.texProgram = createProgram(gl, TEX_VS, TEX_FS);
     this.pointProgram = createProgram(gl, POINT_VS, POINT_FS);
     this.glowProgram = createProgram(gl, GLOW_VS, GLOW_FS);
+    this.spriteProgram = createProgram(gl, SPRITE_VS, SPRITE_FS);
     this.models = buildModels(gl);
+    // Every photo texture reports back as it lands; shot mode waits for
+    // the whole set so a staged frame never catches a placeholder.
+    this.pendingTextures = 0;
+    const onTex = () => { this.pendingTextures -= 1; };
+    this.pendingTextures += 4;
     this.facadeTextures = [
-      loadTexture(gl, './tex/facade-a.jpg', null),
-      loadTexture(gl, './tex/facade-b.jpg', null),
+      loadTexture(gl, './tex/facade-a.jpg', onTex),
+      loadTexture(gl, './tex/facade-b.jpg', onTex),
     ];
-    this.skylineTexture = loadTexture(gl, './tex/skyline.jpg', null);
-    this.roadTexture = loadTextureRepeat(gl, './tex/road.jpg', null);
+    this.skylineTexture = loadTexture(gl, './tex/skyline.jpg', onTex);
+    this.roadTexture = loadTextureRepeat(gl, './tex/road.jpg', onTex);
     this.glowTexture = makeGlowTexture(gl);
+    this.pendingTextures += 2 + RIVAL_TYPES.length;
+    this.spriteTextures = {
+      player: loadTexture(gl, './sprites/hero.webp', onTex),
+      truck: loadTexture(gl, './sprites/truck.webp', onTex),
+    };
+    for (const rival of RIVAL_TYPES) {
+      this.spriteTextures[`rival-${rival.id}`] = loadTexture(gl, `./sprites/${rival.id}.webp`, onTex);
+    }
+    this.spriteBuffer = gl.createBuffer();
 
     this.quadBuffer = gl.createBuffer();
     gl.bindBuffer(gl.ARRAY_BUFFER, this.quadBuffer);
@@ -307,6 +371,7 @@ export class Renderer {
     this.drawBuildings(game);
     this.drawFurniture(game);
     this.drawMeshes(game);
+    this.drawCars(game);
     this.drawDecals(game);
     this.drawGlows(game);
     this.drawParticles(game, dt);
@@ -536,35 +601,6 @@ export class Renderer {
     gl.useProgram(this.meshProgram);
     const u = this.meshUniforms();
     this.setSceneUniforms(game, u);
-    const player = game.player;
-
-    // The hero car, blinking out during post-crash invulnerability.
-    const blinkOff = player.invulnerable > 0 && Math.floor(this.time * 14) % 2 === 0 && game.state === 'playing';
-    if (!blinkOff) {
-      const yaw = clamp(-player.vx * 0.013, -0.4, 0.4);
-      const m = mat4Compose(player.x, 0, 0, player.pitch || 0, yaw, clamp(-player.vx * 0.006, -0.12, 0.12), 1, 1, 1);
-      this.drawMesh(this.models.player, m, u, [0.95, 0.35, 0.3], 0.30, game.state === 'gameover' ? 0.25 : 0);
-      player.renderMatrix = m;
-    } else {
-      player.renderMatrix = null;
-    }
-
-    for (const rival of game.rivals) {
-      const model = this.models[`rival-${rival.type}`];
-      if (!model) continue;
-      const yaw = clamp(-(rival.targetX - rival.x) * 0.10, -0.28, 0.28);
-      const m = mat4Compose(rival.x, 0, rival.z, 0, yaw, 0, 1, 1, 1);
-      this.drawMesh(model, m, u, rival.paint, 0.22, rival.flash > 0 ? Math.min(1, rival.flash) : 0);
-      rival.renderMatrix = m;
-    }
-
-    if (game.boss && !game.boss.done) {
-      const boss = game.boss;
-      const yaw = clamp(-(boss.targetX - boss.x) * 0.05, -0.14, 0.14);
-      const m = mat4Compose(boss.x, 0, boss.z, 0, yaw, 0, 1.18, 1.18, 1.18);
-      this.drawMesh(this.models.truck, m, u, [0.5, 0.55, 0.7], 0.14, boss.flash > 0 ? Math.min(1, boss.flash) : 0);
-      boss.renderMatrix = m;
-    }
 
     for (const crate of game.crates) {
       const m = mat4Compose(crate.x, 0, crate.z, 0, crate.seed || 0, 0, 1, 1, 1);
@@ -583,6 +619,121 @@ export class Renderer {
       const m = mat4Compose(d.x, d.y, d.z, d.rx, d.ry, d.rz, s, s, s);
       this.drawMesh(this.models.chunk, m, u, [0.6, 0.3, 0.1], 0.1, 0);
     }
+  }
+
+  allTexturesReady() {
+    return this.pendingTextures === undefined || this.pendingTextures <= 0;
+  }
+
+  // The vehicles: painted rear-view sprites on road-standing billboards.
+  // Each car still publishes the renderMatrix the glow and decal passes
+  // read (tail-light positions, reflection streaks), so the light rig
+  // behaves exactly as it did around the old mesh cars.
+  drawCars(game) {
+    const player = game.player;
+    const cars = [];
+    // The hero, blinking out during post-crash invulnerability.
+    const blinkOff = player.invulnerable > 0 && Math.floor(this.time * 14) % 2 === 0 && game.state === 'playing';
+    const pYaw = clamp(-player.vx * 0.013, -0.4, 0.4);
+    const pRoll = clamp(-player.vx * 0.006, -0.12, 0.12);
+    player.renderMatrix = blinkOff
+      ? null
+      : mat4Compose(player.x, 0, 0, player.pitch || 0, pYaw, pRoll, 1, 1, 1);
+    if (!blinkOff) {
+      cars.push({ tex: 'player', x: player.x, z: 0, yaw: pYaw, roll: pRoll, flash: game.state === 'gameover' ? 0.25 : 0 });
+    }
+    for (const rival of game.rivals) {
+      const yaw = clamp(-(rival.targetX - rival.x) * 0.10, -0.28, 0.28);
+      rival.renderMatrix = mat4Compose(rival.x, 0, rival.z, 0, yaw, 0, 1, 1, 1);
+      cars.push({ tex: `rival-${rival.type}`, x: rival.x, z: rival.z, yaw, roll: 0, flash: rival.flash > 0 ? Math.min(1, rival.flash) : 0 });
+    }
+    if (game.boss && !game.boss.done) {
+      const boss = game.boss;
+      const yaw = clamp(-(boss.targetX - boss.x) * 0.05, -0.14, 0.14);
+      boss.renderMatrix = mat4Compose(boss.x, 0, boss.z, 0, yaw, 0, 1.18, 1.18, 1.18);
+      cars.push({ tex: 'truck', x: boss.x, z: boss.z, yaw, roll: 0, flash: boss.flash > 0 ? Math.min(1, boss.flash) : 0 });
+    }
+    for (const car of cars) this.drawCarShadow(car);
+    for (const car of cars) this.drawSpriteQuad(car);
+  }
+
+  // A soft dark pool under the car: the glow disc texture laid flat on
+  // the asphalt with normal blending, so the painting sits ON the road
+  // instead of hovering over it.
+  drawCarShadow(car) {
+    const dims = SPRITE_DIMS[car.tex];
+    if (!dims) return;
+    const gl = this.gl;
+    const u = this.texUniforms();
+    gl.useProgram(this.texProgram);
+    this.bindTexAttribs(u, this.quadBuffer, 20);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, this.glowTexture);
+    gl.uniform1i(u.uTex, 0);
+    gl.uniform2f(u.uUvShift, 0, 0);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    gl.depthMask(false);
+    const w = dims.w * 1.35;
+    const model = mat4Compose(car.x, 0.04, car.z + dims.w * 0.28, -Math.PI / 2, 0, 0, w, dims.w * 1.15, 1);
+    gl.uniformMatrix4fv(u.uMvp, false, mat4Multiply(this.viewProj, model));
+    gl.uniform4fv(u.uTint, [0, 0, 0, 0.52]);
+    gl.drawArrays(gl.TRIANGLES, 0, 6);
+    gl.depthMask(true);
+    gl.disable(gl.BLEND);
+  }
+
+  // One billboard: the painting's quad built in world space — rolled in
+  // its own plane first (the hero leaning through a steer), then yawed
+  // around its base centre toward the camera's road axis.
+  drawSpriteQuad(car) {
+    const dims = SPRITE_DIMS[car.tex];
+    if (!dims) return;
+    const gl = this.gl;
+    const w = dims.w;
+    const h = dims.w * dims.a;
+    const cy = Math.cos(car.yaw);
+    const sy = Math.sin(car.yaw);
+    const cr = Math.cos(car.roll);
+    const sr = Math.sin(car.roll);
+    // Texture row 0 is the painting's TOP row, and WebGL samples it at
+    // v = 0 — so the quad's top edge carries v = 0, its base v = 1.
+    const corners = [
+      [-w / 2, 0, 0, 1], [w / 2, 0, 1, 1], [w / 2, h, 1, 0],
+      [-w / 2, 0, 0, 1], [w / 2, h, 1, 0], [-w / 2, h, 0, 0],
+    ];
+    const data = new Float32Array(6 * 5);
+    let o = 0;
+    for (const [lx, ly, uu, vv] of corners) {
+      const rx = lx * cr - ly * sr;
+      const ry = lx * sr + ly * cr;
+      data[o++] = car.x + rx * cy;
+      data[o++] = ry;
+      data[o++] = car.z - rx * sy;
+      data[o++] = uu;
+      data[o++] = vv;
+    }
+    const program = this.spriteProgram;
+    gl.useProgram(program);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.spriteBuffer);
+    gl.bufferData(gl.ARRAY_BUFFER, data, gl.DYNAMIC_DRAW);
+    const aPos = gl.getAttribLocation(program, 'aPos');
+    const aUv = gl.getAttribLocation(program, 'aUv');
+    gl.enableVertexAttribArray(aPos);
+    gl.enableVertexAttribArray(aUv);
+    gl.vertexAttribPointer(aPos, 3, gl.FLOAT, false, 20, 0);
+    gl.vertexAttribPointer(aUv, 2, gl.FLOAT, false, 20, 12);
+    gl.uniformMatrix4fv(gl.getUniformLocation(program, 'uVp'), false, this.viewProj);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, this.spriteTextures[car.tex]);
+    gl.uniform1i(gl.getUniformLocation(program, 'uTex'), 0);
+    const f = 1 + car.flash * 0.9;
+    gl.uniform4fv(gl.getUniformLocation(program, 'uTint'), [f, f, f, 1]);
+    gl.uniform3fv(gl.getUniformLocation(program, 'uCamPos'), this.camPos);
+    gl.uniform3fv(gl.getUniformLocation(program, 'uFogColor'), PALETTE.fog);
+    gl.uniform1f(gl.getUniformLocation(program, 'uFogNear'), 48);
+    gl.uniform1f(gl.getUniformLocation(program, 'uFogFar'), 205);
+    gl.drawArrays(gl.TRIANGLES, 0, 6);
   }
 
   addGlow(list, x, y, z, size, colour, alpha) {
