@@ -204,6 +204,12 @@ const SPRITE_DIMS = {
   'rival-black': { w: 2.25, a: 419 / 512 },
 };
 
+// Deterministic 0..1 hash from an integer seed (rain placement).
+function hash1(n) {
+  const s = Math.sin(n * 127.1) * 43758.5453;
+  return s - Math.floor(s);
+}
+
 // The festoon parabola: strings anchored at y 9.4 on the building
 // lines, sagging to 7.6 at mid-street. Shared by the wire mesh in
 // drawFurniture and the bulb glows in collectGlows.
@@ -588,6 +594,15 @@ export class Renderer {
         const rz = Math.atan2(y2 - y1, x2 - x1);
         b.box(place(mx, my, z, 0, 0, rz, len, 0.035, 0.035), [0.02, 0.02, 0.035]);
       }
+    }
+    // Rain: thin pale streaks cycling down around the camera — the
+    // reference avenue is raining, and the wet air has to show it.
+    for (let i = 0; i < 220; i += 1) {
+      const x = (hash1(i * 3 + 1) - 0.5) * 56 + game.player.x * 0.9;
+      const z = 8 - hash1(i * 7 + 2) * 130;
+      const y = 15.5 - ((this.time * 26 + hash1(i * 13 + 3) * 17) % 16);
+      if (y < 0.2) continue;
+      b.box(place(x, y, z, 0, 0, 0.06, 0.016, 0.85, 0.016), [0.55, 0.68, 0.95], [0.35, 0.45, 0.7]);
     }
     void I;
     const count = b.buildInto(gl, this.furnitureBuffer);
@@ -986,8 +1001,8 @@ export class Renderer {
       add(coin.x, coin.z + 1.7, 0.85, 3.4, [1.0, 0.78, 0.30], 0.12);
     }
     // The neon strips reflect along both edges of the road.
-    add(-7.7, -110, 1.2, 235, PALETTE.neonMagenta, 0.055);
-    add(7.7, -110, 1.2, 235, PALETTE.neonCyan, 0.055);
+    add(-7.7, -110, 1.2, 235, PALETTE.neonMagenta, 0.10);
+    add(7.7, -110, 1.2, 235, PALETTE.neonCyan, 0.10);
 
     const count = Math.min(decals.length, MAX_GLOWS);
     if (count === 0) return;
