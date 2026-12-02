@@ -570,12 +570,12 @@ export class Renderer {
         this.lampPositions.push({ x: poleX - side * 1.75, y: 5.55, z });
       }
     }
-    // Festoon wires: dark cords strung across the street every 36
+    // Festoon wires: dark cords strung across the street every 18
     // units, sagging in the middle; the bulbs ride in the glow pass on
     // the same parabola (festoonY).
-    const fSpacing = 36;
+    const fSpacing = 18;
     const fBase = game.distance % fSpacing;
-    for (let k = 0; k < 8; k += 1) {
+    for (let k = 0; k < 15; k += 1) {
       const z = 10 + fBase - k * fSpacing;
       const SEG = 12;
       for (let i = 0; i < SEG; i += 1) {
@@ -751,16 +751,18 @@ export class Renderer {
   }
 
   // The street trees: the painted light-wrapped tree on billboards
-  // along both sidewalks, offset half a spacing from the lamp poles so
-  // trees and lamps alternate down the avenue.
+  // along both sidewalks, one every 4 units alternating sides (so a
+  // tree stands every 8 units on each side) — an even rhythm down the
+  // whole avenue instead of a cluster in one spot.
   drawTrees(game) {
-    const spacing = 24;
-    const base = (game.distance + 12) % spacing;
-    for (let k = 0; k < 11; k += 1) {
+    const spacing = 4;
+    const shifted = game.distance + 12;
+    const base = shifted % spacing;
+    const cycle = Math.floor(shifted / spacing);
+    for (let k = 0; k < 66; k += 1) {
       const z = 14 + base - k * spacing;
-      for (const side of [-1, 1]) {
-        this.drawSpriteQuad({ tex: 'tree', x: side * 11.2, z, yaw: 0, roll: 0, flash: 0 });
-      }
+      const side = ((k + cycle) % 2 === 0) ? -1 : 1;
+      this.drawSpriteQuad({ tex: 'tree', x: side * 11.2, z, yaw: 0, roll: 0, flash: 0 });
     }
   }
 
@@ -923,9 +925,9 @@ export class Renderer {
     // Festoon bulbs hanging off the cross-street wires (same spacing
     // and parabola as the wire mesh in drawFurniture).
     const bulbColours = [[1.0, 0.75, 0.35], [1.0, 0.35, 0.75], [0.35, 0.85, 1.0], [0.45, 1.0, 0.55]];
-    const fSpacing = 36;
+    const fSpacing = 18;
     const fBase = game.distance % fSpacing;
-    for (let k = 0; k < 8; k += 1) {
+    for (let k = 0; k < 15; k += 1) {
       const z = 10 + fBase - k * fSpacing;
       if (z < -235) continue;
       for (let i = 0; i <= 12; i += 1) {
