@@ -460,7 +460,7 @@ export class Renderer {
     const shift = (game.distance / 26) % 1;
     gl.uniform2f(u.uUvShift, 0, shift);
     gl.uniform2f(u.uUvScale, 1, 1);
-    gl.uniform4fv(u.uTint, [0.82, 0.84, 0.95, 1]);
+    gl.uniform4fv(u.uTint, [0.94, 0.96, 1.06, 1]);
     gl.drawArrays(gl.TRIANGLES, 0, 6);
   }
 
@@ -563,7 +563,7 @@ export class Renderer {
         const poleX = side * 9.9;
         b.box(place(poleX, 2.9, z, 0, 0, 0, 0.17, 5.8, 0.17), [0.04, 0.045, 0.07]);
         b.box(place(poleX - side * 0.85, 5.72, z, 0, 0, 0, 1.9, 0.13, 0.13), [0.04, 0.045, 0.07]);
-        b.box(place(poleX - side * 1.75, 5.62, z, 0, 0, 0, 0.72, 0.10, 0.30), [0.35, 0.22, 0.06], [2.7, 1.55, 0.45]);
+        b.box(place(poleX - side * 1.75, 5.62, z, 0, 0, 0, 0.72, 0.10, 0.30), [0.35, 0.22, 0.06], [3.8, 2.2, 0.65]);
         this.lampPositions.push({ x: poleX - side * 1.75, y: 5.55, z });
       }
     }
@@ -639,7 +639,7 @@ export class Renderer {
     // The headlight pool: a cool light a few units ahead of the hero car.
     const p = game.player;
     gl.uniform3fv(u.uLampPos, [p.x, 1.1, -7.5]);
-    gl.uniform1f(u.uLampStrength, game.state === 'gameover' ? 0 : 3.4);
+    gl.uniform1f(u.uLampStrength, game.state === 'gameover' ? 0 : 5.2);
     gl.uniform3fv(u.uFogColor, PALETTE.fog);
     gl.uniform1f(u.uFogNear, 48);
     gl.uniform1f(u.uFogFar, 205);
@@ -869,7 +869,7 @@ export class Renderer {
     // Streetlight halos.
     for (const lamp of this.lampPositions) {
       if (lamp.z < -230) continue;
-      this.addGlow(glows, lamp.x, lamp.y, lamp.z, 7.5, [1.0, 0.66, 0.28], 0.62);
+      this.addGlow(glows, lamp.x, lamp.y, lamp.z, 11, [1.0, 0.66, 0.28], 0.85);
     }
     // The hero's lights: tail bar behind, headlights ahead.
     if (player.renderMatrix) {
@@ -913,7 +913,7 @@ export class Renderer {
       if (z < -235) continue;
       for (let i = 0; i <= 12; i += 1) {
         const t = i / 12;
-        this.addGlow(glows, -12.6 + 25.2 * t, festoonY(t) - 0.3, z, 1.55, bulbColours[i % 4], 0.95);
+        this.addGlow(glows, -12.6 + 25.2 * t, festoonY(t) - 0.3, z, 1.9, bulbColours[i % 4], 1.0);
       }
     }
     for (const flash of game.flashes) {
@@ -966,7 +966,7 @@ export class Renderer {
     const add = (x, z, w, len, colour, alpha) => decals.push({ x, z, w, len, colour, alpha });
     for (const lamp of this.lampPositions) {
       if (lamp.z < -225) continue;
-      add(lamp.x, lamp.z + 2.5, 2.4, 13, [1.0, 0.62, 0.25], 0.20);
+      add(lamp.x, lamp.z + 2.5, 3.6, 17, [1.0, 0.62, 0.25], 0.34);
     }
     const player = game.player;
     if (player.renderMatrix && game.state !== 'gameover') {

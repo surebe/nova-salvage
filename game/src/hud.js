@@ -51,7 +51,10 @@ export class Hud {
     ctx.textBaseline = 'top';
     ctx.fillStyle = PALETTE.hudText;
     ctx.font = `700 34px ${FONT}`;
+    ctx.shadowColor = 'rgba(120,220,255,0.9)';
+    ctx.shadowBlur = 14;
     ctx.fillText(`STAGE ${game.stage}`, 26, 18);
+    ctx.shadowBlur = 0;
     ctx.font = `600 15px ${FONT}`;
     ctx.fillStyle = PALETTE.hudDim;
     if (game.duelActive && game.boss && !game.boss.done) {
@@ -73,11 +76,17 @@ export class Hud {
     ctx.fillText('S C O R E', 640, 14);
     ctx.fillStyle = PALETTE.scoreGold;
     ctx.font = `800 44px ${FONT}`;
+    ctx.shadowColor = 'rgba(255,190,40,0.95)';
+    ctx.shadowBlur = 22;
     ctx.fillText(game.score.toLocaleString('en-US'), 640, 32);
+    ctx.shadowBlur = 0;
     if (game.multiplier > 1) {
       ctx.fillStyle = '#ffb84d';
       ctx.font = `800 26px ${FONT}`;
+      ctx.shadowColor = 'rgba(255,150,40,0.9)';
+      ctx.shadowBlur = 14;
       ctx.fillText(`x${game.multiplier}`, 640, 82);
+      ctx.shadowBlur = 0;
     }
     const chainFrac = game.chain > 0 ? Math.max(0, game.chainTimer / CONFIG.chainWindowSeconds) : 0;
     ctx.fillStyle = 'rgba(255,255,255,0.16)';
@@ -93,6 +102,8 @@ export class Hud {
     ctx.font = `700 14px ${FONT}`;
     ctx.fillText('L I V E S', 1254, 14);
     ctx.font = `30px ${FONT}`;
+    ctx.shadowColor = 'rgba(255,60,90,0.9)';
+    ctx.shadowBlur = 12;
     for (let i = 0; i < CONFIG.maxLives; i += 1) {
       const x = 1252 - i * 38;
       if (i < game.player.lives) {
@@ -104,6 +115,7 @@ export class Hud {
       }
       ctx.fillText('♥', x, 34);
     }
+    ctx.shadowBlur = 0;
     ctx.globalAlpha = 1;
     ctx.fillStyle = PALETTE.hudDim;
     ctx.font = `600 15px ${FONT}`;
@@ -138,7 +150,10 @@ export class Hud {
     ctx.textAlign = 'right';
     ctx.fillStyle = PALETTE.hudText;
     ctx.font = `800 30px ${FONT}`;
+    ctx.shadowColor = 'rgba(120,220,255,0.85)';
+    ctx.shadowBlur = 12;
     ctx.fillText(`${Math.round(game.speed * 4.3)}`, 1196, 664);
+    ctx.shadowBlur = 0;
     ctx.fillStyle = PALETTE.hudDim;
     ctx.font = `700 13px ${FONT}`;
     ctx.fillText('KM/H', 1254, 676);
