@@ -128,6 +128,15 @@ export function spawnParticles(game, flavour, x, y, z, count, opts = {}) {
       life = 0.4 + r() * 0.5;
       size = 1.0 + r() * 1.3;
       gravity = -16;
+    } else if (flavour === 'sparkle') {
+      // Coin pickup: a soft, slow fountain of pale gold — no hard pop.
+      vx = (r() - 0.5) * 3.4;
+      vy = 0.8 + r() * 2.4;
+      vz = (r() - 0.5) * 3.4;
+      life = 0.55 + r() * 0.35;
+      size = 0.8 + r() * 0.7;
+      gravity = -3;
+      colour = [1.0, 0.87, 0.45];
     } else if (flavour === 'smoke') {
       vx = (r() - 0.5) * 1.6;
       vy = 1.6 + r() * 1.8;

@@ -488,7 +488,7 @@ class Game {
     if (this.shake > 0) this.shake = Math.max(0, this.shake - dt * 1.9);
     for (const t of this.texts) {
       t.life += dt;
-      t.y += dt * 2.2;
+      t.y += dt * 1.3;
     }
     this.texts = this.texts.filter((t) => t.life < t.maxLife);
 

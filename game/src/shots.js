@@ -51,7 +51,7 @@ function addCoin(game, x, z) {
 }
 
 function addCoinTrail(game, x, zStart, count) {
-  for (let i = 0; i < count; i += 1) addCoin(game, x, zStart - i * CONFIG.coinTrailGap);
+  for (let i = 0; i < count; i += 1) addCoin(game, x + Math.sin(i * 1.3) * 0.45, zStart - i * CONFIG.coinTrailGap);
 }
 
 function farTruck(game, x, z) {

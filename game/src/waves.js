@@ -63,7 +63,9 @@ export class StageDirector {
     const x = CONFIG.laneCenters[lane];
     const count = 6 + Math.floor(game.rng() * 4);
     for (let i = 0; i < count; i += 1) {
-      game.coins.push(createCoin(x, -205 - i * CONFIG.coinTrailGap));
+      // A gentle S-curve: a dead-straight stack of coins merges into one
+      // bright column on screen; staggered, each coin reads on its own.
+      game.coins.push(createCoin(x + Math.sin(i * 1.3) * 0.45, -205 - i * CONFIG.coinTrailGap));
     }
   }
 

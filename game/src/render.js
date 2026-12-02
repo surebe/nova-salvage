@@ -644,8 +644,8 @@ export class Renderer {
 
     for (const coin of game.coins) {
       const bobY = 1.05 + Math.sin(coin.t * 2.6) * 0.13;
-      const m = mat4Compose(coin.x, bobY, coin.z, 0, coin.t * 2.4, 0, 1, 1, 1);
-      this.drawMesh(this.models.coin, m, u, [1.0, 0.8, 0.25], 0.55, 0);
+      const m = mat4Compose(coin.x, bobY, coin.z, 0, coin.t * 2.4, 0, 0.72, 0.72, 1);
+      this.drawMesh(this.models.coin, m, u, [1.0, 0.8, 0.25], 0.38, 0);
     }
 
     for (const d of game.debris) {
@@ -813,8 +813,8 @@ export class Renderer {
       }
     }
     for (const coin of game.coins) {
-      const pulse = 2.3 + Math.sin(coin.t * 3.4) * 0.45;
-      this.addGlow(glows, coin.x, 1.05 + Math.sin(coin.t * 2.6) * 0.13, coin.z, pulse, [1.0, 0.78, 0.22], 0.5);
+      const pulse = 0.7 + Math.sin(coin.t * 3.4) * 0.08;
+      this.addGlow(glows, coin.x, 1.05 + Math.sin(coin.t * 2.6) * 0.13, coin.z, pulse, [1.0, 0.88, 0.55], 0.22);
     }
     for (const flash of game.flashes) {
       const k = flash.t / flash.maxT;
@@ -998,11 +998,17 @@ export class Renderer {
     o = 0;
     for (let i = 0; i < count; i += 1) {
       const p = particles[i];
-      const fade = 1 - p.life / p.maxLife;
+      const rawFade = 1 - p.life / p.maxLife;
+      // Smoothstep fade: particles ease in and out instead of popping.
+      const fade = rawFade * rawFade * (3 - 2 * rawFade);
+      // Bursts (spark, sparkle) also breathe through a sine envelope so a
+      // newborn cluster never reads as one solid blob of light.
+      const burst = p.flavour === 'spark' || p.flavour === 'sparkle';
+      const env = burst ? Math.sin(Math.PI * (1 - rawFade)) : 1;
       data[o++] = p.x; data[o++] = p.y; data[o++] = p.z;
       data[o++] = p.colour[0]; data[o++] = p.colour[1]; data[o++] = p.colour[2];
-      data[o++] = p.size * (p.flavour === 'smoke' ? 2.6 : 1.5);
-      data[o++] = fade * (p.flavour === 'smoke' ? 0.30 : 0.85);
+      data[o++] = p.size * (p.flavour === 'smoke' ? 2.6 : 1.5) * (0.72 + 0.28 * fade) * (burst ? 0.55 + 0.45 * env : 1);
+      data[o++] = fade * env * (p.flavour === 'smoke' ? 0.30 : 0.85);
     }
     this.drawPointCloud(count, data.subarray(0, count * 8), true);
   }

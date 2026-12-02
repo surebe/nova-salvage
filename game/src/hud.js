@@ -148,8 +148,8 @@ export class Hud {
     for (const text of game.texts) {
       const p = renderer.project(text.x, text.y, text.z);
       if (!p.visible) continue;
-      const alpha = Math.max(0, 1 - text.life / text.maxLife);
-      ctx.globalAlpha = alpha;
+      const a = Math.max(0, 1 - text.life / text.maxLife);
+      ctx.globalAlpha = a * a * (3 - 2 * a);
       ctx.fillStyle = text.color;
       ctx.font = `800 ${text.size}px ${FONT}`;
       ctx.fillText(text.text, p.x, p.y);
