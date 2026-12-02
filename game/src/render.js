@@ -263,10 +263,11 @@ export class Renderer {
     this.skylineTexture = loadTexture(gl, './tex/skyline.jpg', onTex);
     this.roadTexture = loadTextureRepeat(gl, './tex/road.jpg', onTex);
     this.glowTexture = makeGlowTexture(gl);
-    this.pendingTextures += 2 + RIVAL_TYPES.length;
+    this.pendingTextures += 3 + RIVAL_TYPES.length;
     this.spriteTextures = {
       player: loadTexture(gl, './sprites/hero.webp', onTex),
       truck: loadTexture(gl, './sprites/truck.webp', onTex),
+      coin: loadTexture(gl, './sprites/coin.webp', onTex),
     };
     for (const rival of RIVAL_TYPES) {
       this.spriteTextures[`rival-${rival.id}`] = loadTexture(gl, `./sprites/${rival.id}.webp`, onTex);
@@ -377,6 +378,7 @@ export class Renderer {
     this.drawFurniture(game);
     this.drawMeshes(game);
     this.drawCars(game);
+    this.drawCoins(game);
     this.drawDecals(game);
     this.drawGlows(game);
     this.drawParticles(game, dt);
@@ -642,11 +644,7 @@ export class Renderer {
       this.drawMesh(this.models.crate, m, u, [0.9, 0.5, 0.15], 0.12, 0);
     }
 
-    for (const coin of game.coins) {
-      const bobY = 1.05 + Math.sin(coin.t * 2.6) * 0.13;
-      const m = mat4Compose(coin.x, bobY, coin.z, 0, coin.t * 2.4, 0, 0.72, 0.72, 1);
-      this.drawMesh(this.models.coin, m, u, [1.0, 0.8, 0.25], 0.38, 0);
-    }
+
 
     for (const d of game.debris) {
       const fade = 1 - Math.max(0, d.life / d.maxLife - 0.7) / 0.3;
@@ -658,6 +656,58 @@ export class Renderer {
 
   allTexturesReady() {
     return this.pendingTextures === undefined || this.pendingTextures <= 0;
+  }
+
+  // The coins: the painted gold coin (star-embossed, ridged edge) on a
+  // camera-facing quad, squashed horizontally on a spin cycle so it
+  // reads as a turning coin, bobbing at collection height. No halo —
+  // the painting carries it; the wet-road reflection lives in the
+  // decal pass.
+  drawCoins(game) {
+    const gl = this.gl;
+    const program = this.spriteProgram;
+    gl.useProgram(program);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.spriteBuffer);
+    const aPos = gl.getAttribLocation(program, 'aPos');
+    const aUv = gl.getAttribLocation(program, 'aUv');
+    gl.enableVertexAttribArray(aPos);
+    gl.enableVertexAttribArray(aUv);
+    gl.vertexAttribPointer(aPos, 3, gl.FLOAT, false, 20, 0);
+    gl.vertexAttribPointer(aUv, 2, gl.FLOAT, false, 20, 12);
+    gl.uniformMatrix4fv(gl.getUniformLocation(program, 'uVp'), false, this.viewProj);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, this.spriteTextures.coin);
+    gl.uniform1i(gl.getUniformLocation(program, 'uTex'), 0);
+    gl.uniform4fv(gl.getUniformLocation(program, 'uTint'), [1, 1, 1, 1]);
+    gl.uniform3fv(gl.getUniformLocation(program, 'uCamPos'), this.camPos);
+    gl.uniform3fv(gl.getUniformLocation(program, 'uFogColor'), PALETTE.fog);
+    gl.uniform1f(gl.getUniformLocation(program, 'uFogNear'), 48);
+    gl.uniform1f(gl.getUniformLocation(program, 'uFogFar'), 205);
+    const SIZE = 0.95;
+    const data = new Float32Array(6 * 5);
+    for (const coin of game.coins) {
+      if (coin.z < -210 || coin.z > 14) continue;
+      const bobY = 1.05 + Math.sin(coin.t * 2.6) * 0.13;
+      const squash = 0.14 + 0.86 * Math.abs(Math.cos(coin.t * 2.4));
+      const hw = (SIZE / 2) * squash;
+      const hh = SIZE / 2;
+      // The coin texture samples flipped against the car paintings:
+      // its base carries v = 0, its top edge v = 1 (verified in shots).
+      const corners = [
+        [-hw, -hh, 0, 0], [hw, -hh, 1, 0], [hw, hh, 1, 1],
+        [-hw, -hh, 0, 0], [hw, hh, 1, 1], [-hw, hh, 0, 1],
+      ];
+      let o = 0;
+      for (const [lx, ly, uu, vv] of corners) {
+        data[o++] = coin.x + lx;
+        data[o++] = bobY + ly;
+        data[o++] = coin.z;
+        data[o++] = uu;
+        data[o++] = vv;
+      }
+      gl.bufferData(gl.ARRAY_BUFFER, data, gl.DYNAMIC_DRAW);
+      gl.drawArrays(gl.TRIANGLES, 0, 6);
+    }
   }
 
   // The vehicles: painted rear-view sprites on road-standing billboards.
@@ -813,8 +863,8 @@ export class Renderer {
       }
     }
     for (const coin of game.coins) {
-      const pulse = 0.7 + Math.sin(coin.t * 3.4) * 0.08;
-      this.addGlow(glows, coin.x, 1.05 + Math.sin(coin.t * 2.6) * 0.13, coin.z, pulse, [1.0, 0.88, 0.55], 0.22);
+      const pulse = 0.55 + Math.sin(coin.t * 3.4) * 0.05;
+      this.addGlow(glows, coin.x, 1.05 + Math.sin(coin.t * 2.6) * 0.13, coin.z, pulse, [1.0, 0.88, 0.55], 0.14);
     }
     for (const flash of game.flashes) {
       const k = flash.t / flash.maxT;
@@ -879,6 +929,11 @@ export class Renderer {
     }
     if (game.boss && !game.boss.done) {
       add(game.boss.x, game.boss.z + 3.2, 2.6, 9, [1.0, 0.12, 0.16], 0.22);
+    }
+    // Gold smears under the coins: their reflection on the wet road.
+    for (const coin of game.coins) {
+      if (coin.z < -160 || coin.z > 10) continue;
+      add(coin.x, coin.z + 1.7, 0.85, 3.4, [1.0, 0.78, 0.30], 0.12);
     }
     // The neon strips reflect along both edges of the road.
     add(-7.7, -110, 1.2, 235, PALETTE.neonMagenta, 0.055);
